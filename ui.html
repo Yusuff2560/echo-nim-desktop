@@ -177,6 +177,7 @@
           <span class="tag" style="background:rgba(52,211,153,0.16);color:#6ee7b7;">NIM VL</span>
           <button id="btnCfg" type="button" class="btn-mini">Ayar</button>
           <button id="btnHide" type="button" class="btn-mini">Gizle</button>
+          <button id="btnQuit" type="button" class="btn-mini" title="Echo'dan çık">✕</button>
         </div>
       </div>
 
@@ -231,6 +232,7 @@
     <button id="btnReplayUsb" type="button" class="btn-mini">USB Açılış</button>
     <button id="btnOpenChat" type="button" class="btn-mini">Sohbet</button>
     <button id="btnTheme" type="button" class="btn-mini">Echo Mavi</button>
+    <button id="btnQuitBar" type="button" class="btn-mini">Çıkış</button>
   </div>
 
   <script>
@@ -493,9 +495,13 @@
         cfgBox.classList.remove("open");
       });
       document.getElementById("btnOpenChat").addEventListener("click", () => {
+        bridge?.focusWindow();
         chatPanel.classList.add("open");
         chatInput.focus();
       });
+      const quitEcho = () => { if (bridge) bridge.quitApp(); else window.close(); };
+      document.getElementById("btnQuit").addEventListener("click", quitEcho);
+      document.getElementById("btnQuitBar").addEventListener("click", quitEcho);
       document.getElementById("btnReplayUsb").addEventListener("click", () => playUsbSequence(false));
       document.getElementById("btnTheme").addEventListener("click", (e) => {
         echoBlue = !echoBlue;
@@ -503,6 +509,7 @@
       });
       stageWrap.addEventListener("click", () => {
         sp.squash.impulse(5.0); blink();
+        bridge?.focusWindow();
         chatPanel.classList.add("open"); chatInput.focus();
       });
 
@@ -542,6 +549,27 @@
       });
 
       window.addEventListener("pointermove", (e) => { pointer.x = e.clientX; pointer.y = e.clientY; });
+
+      // Python tarafı bu dikdörtgenlerin dışında pencereyi click-through yapar
+      let lastRects = "";
+      function reportHitRects() {
+        if (!bridge) return;
+        const rects = [];
+        const add = (el) => {
+          const r = el.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            rects.push([Math.floor(r.left), Math.floor(r.top), Math.ceil(r.right), Math.ceil(r.bottom)]);
+          }
+        };
+        if (parseFloat(echoDock.style.opacity || "0") > 0.05) {
+          add(stageWrap);
+          if (chatPanel.classList.contains("open")) add(chatPanel);
+        }
+        if (miniBar.classList.contains("show")) add(miniBar);
+        const json = JSON.stringify(rects);
+        if (json !== lastRects) { lastRects = json; bridge.setHitRects(json); }
+      }
+      setInterval(reportHitRects, 80);
 
       let last = performance.now(), elapsed = 0;
       function loop(now) {
@@ -595,9 +623,10 @@
 
       window.addEventListener("DOMContentLoaded", () => {
         requestAnimationFrame(loop);
-        if (window.qt && window.qt.webChannelTransport) {
+        if (window.qt && window.qt.webChannelTransport && typeof QWebChannel !== "undefined") {
           new QWebChannel(window.qt.webChannelTransport, (ch) => {
             bridge = ch.objects.echoBridge;
+            bridge.cursorMoved.connect((x, y) => { pointer.x = x; pointer.y = y; });
             bridge.aiResponse.connect((raw) => {
               try {
                 const obj = JSON.parse(raw);

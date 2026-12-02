@@ -5,6 +5,10 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-windows:
     runs-on: windows-latest
@@ -20,6 +24,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+
+      - name: Static check (undefined names, syntax)
+        run: |
+          pip install pyflakes
+          python -m pyflakes main.py
 
       - name: Build Echo.exe with PyInstaller
         run: |

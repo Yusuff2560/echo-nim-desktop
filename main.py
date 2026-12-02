@@ -3,24 +3,36 @@ import ctypes
 import io
 import json
 import os
+import re
 import subprocess
 import sys
+import traceback
+from ctypes import wintypes
 from pathlib import Path
 
 import requests
 from PIL import ImageGrab
-from PySide6.QtCore import QObject, QThread, Qt, QUrl, Signal, Slot
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QObject, QRect, QThread, QTimer, Qt, QUrl, Signal, Slot
+from PySide6.QtGui import QAction, QColor, QCursor, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QApplication, QMainWindow
+from PySide6.QtWidgets import QApplication, QMainWindow, QMenu, QSystemTrayIcon
 
 NIM_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 DEFAULT_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 ECHO_DIR = Path(r"C:\Echo")
 LOG_FILE = ECHO_DIR / "log.txt"
 CFG_FILE = ECHO_DIR / "config.json"
+CRASH_FILE = ECHO_DIR / "crash.log"
+
+MAX_TOKENS = 4096
+HTTP_TIMEOUT = 90
+HIT_PADDING = 6
+VALID_STATES = {
+    "idle", "greeting", "curious", "thinking", "working",
+    "alerting", "finished", "blocked", "drowsy",
+}
 
 SYSTEM_PROMPT = """Sen Echo'sun: Windows PC'ye USB ile takılan, GrokBot yüzlü, zeki ve samimi bir masaüstü yapay zeka asistanısın.
 Sana kullanıcının mesajıyla birlikte masaüstünün anlık ekran görüntüsü de gelebilir.
@@ -33,25 +45,102 @@ Sadece geçerli JSON döndür:
 {"reply": "...", "state": "idle", "shape": "", "cmd": ""}"""
 
 
+# ----------------------------------------------------------------- helpers
 def resource_path(rel_path: str) -> str:
     base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base, rel_path)
+
+
+def append_log(line: str):
+    try:
+        ECHO_DIR.mkdir(parents=True, exist_ok=True)
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(line.strip() + "\n")
+    except Exception:
+        pass
+
+
+def install_crash_logger():
+    def hook(exc_type, exc, tb):
+        try:
+            ECHO_DIR.mkdir(parents=True, exist_ok=True)
+            with open(CRASH_FILE, "a", encoding="utf-8") as f:
+                f.write("".join(traceback.format_exception(exc_type, exc, tb)) + "\n")
+        except Exception:
+            pass
+        sys.__excepthook__(exc_type, exc, tb)
+
+    sys.excepthook = hook
 
 
 def capture_screen_base64() -> str:
     img = ImageGrab.grab()
     img.thumbnail((1280, 720))
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=72)
+    img.convert("RGB").save(buf, format="JPEG", quality=72)
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def append_log(line: str):
-    ECHO_DIR.mkdir(parents=True, exist_ok=True)
-    with open(LOG_FILE, "a", encoding="utf-8") as f:
-        f.write(line.strip() + "\n")
+def packet(reply: str, state: str = "idle", shape: str = "", cmd: str = "") -> str:
+    return json.dumps(
+        {"reply": reply, "state": state, "shape": shape, "cmd": cmd},
+        ensure_ascii=False,
+    )
 
 
+def _find_json_object(text: str):
+    decoder = json.JSONDecoder()
+    idx = text.find("{")
+    while idx != -1:
+        try:
+            obj, _ = decoder.raw_decode(text, idx)
+            if isinstance(obj, dict) and "reply" in obj:
+                return obj
+        except ValueError:
+            pass
+        idx = text.find("{", idx + 1)
+    return None
+
+
+def parse_model_output(raw) -> dict:
+    """Model çıktısını (think etiketi, markdown, yarım JSON, düz metin) güvenle ayrıştırır."""
+    if not raw or not str(raw).strip():
+        return {"reply": "Model boş yanıt döndürdü.", "state": "blocked", "shape": "", "cmd": ""}
+
+    text = re.sub(r"<think>.*?</think>", "", str(raw), flags=re.DOTALL | re.IGNORECASE)
+    low = text.lower()
+    if "</think>" in low:  # açılış etiketi olmadan kapanış gelirse
+        text = text[low.rindex("</think>") + len("</think>"):]
+    elif "<think>" in low:  # token sınırında yarım kalmış düşünme bloğu
+        text = text[:low.index("<think>")]
+    text = text.strip()
+
+    obj = _find_json_object(text)
+    if obj is None:
+        # Yarım kalmış JSON'dan en azından "reply" alanını kurtar
+        m = re.search(r'"reply"\s*:\s*"((?:[^"\\]|\\.)*)', text, flags=re.DOTALL)
+        if m:
+            try:
+                salvaged = json.loads('"' + m.group(1) + '"')
+            except ValueError:
+                salvaged = m.group(1)
+            obj = {"reply": salvaged}
+    if obj is None:
+        plain = re.sub(r"```(?:json)?", "", text).strip("` \n")
+        if not plain:
+            return {"reply": "Model yanıtı üretemeden token sınırına ulaştı.", "state": "blocked", "shape": "", "cmd": ""}
+        return {"reply": plain[:600], "state": "idle", "shape": "", "cmd": ""}
+
+    state = str(obj.get("state") or "idle").lower()
+    return {
+        "reply": str(obj.get("reply") or "").strip(),
+        "state": state if state in VALID_STATES else "idle",
+        "shape": str(obj.get("shape") or "").strip().lower(),
+        "cmd": str(obj.get("cmd") or "").strip(),
+    }
+
+
+# ----------------------------------------------------------------- workers
 class NimWorker(QThread):
     finished_reply = Signal(str)
 
@@ -63,18 +152,18 @@ class NimWorker(QThread):
         self.include_screen = include_screen
 
     def run(self):
+        try:
+            self.finished_reply.emit(self._ask())
+        except Exception as exc:
+            self.finished_reply.emit(packet(f"NIM bağlantısında hata oluştu: {str(exc)[:110]}", "blocked"))
+
+    def _ask(self) -> str:
         if not self.api_key:
-            self.finished_reply.emit(json.dumps({
-                "reply": "NVIDIA NIM API anahtarı girilmemiş. Ayar simgesinden nvapi-... anahtarını kaydet.",
-                "state": "alerting",
-                "shape": "",
-                "cmd": ""
-            }, ensure_ascii=False))
-            return
+            return packet("NVIDIA NIM API anahtarı girilmemiş. Ayar simgesinden nvapi-... anahtarını kaydet.", "alerting")
 
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
         for idx, item in enumerate(self.history):
-            is_last_user = (idx == len(self.history) - 1 and item["role"] == "user")
+            is_last_user = idx == len(self.history) - 1 and item["role"] == "user"
             if is_last_user and self.include_screen:
                 try:
                     b64 = capture_screen_base64()
@@ -82,54 +171,87 @@ class NimWorker(QThread):
                         "role": "user",
                         "content": [
                             {"type": "text", "text": item["text"]},
-                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}
-                        ]
+                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                        ],
                     })
+                    continue
                 except Exception:
-                    messages.append({"role": "user", "content": item["text"]})
-            else:
-                messages.append({"role": item["role"], "content": item["text"]})
+                    pass
+            messages.append({"role": item["role"], "content": item["text"]})
 
         payload = {
             "model": self.model,
             "messages": messages,
             "temperature": 0.4,
-            "max_tokens": 512
+            "max_tokens": MAX_TOKENS,
         }
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
-            "Accept": "application/json"
+            "Accept": "application/json",
         }
 
+        resp = requests.post(NIM_URL, headers=headers, json=payload, timeout=HTTP_TIMEOUT)
+        if resp.status_code in (401, 403):
+            return packet("NIM API anahtarı geçersiz ya da yetkisiz. Ayar'dan anahtarı kontrol et.", "alerting")
+        if resp.status_code == 404:
+            return packet("Model bulunamadı. Ayar'daki model adını kontrol et.", "blocked")
+        if resp.status_code == 429:
+            return packet("NIM istek limiti doldu, biraz sonra tekrar dene.", "blocked")
+        resp.raise_for_status()
+
+        choices = resp.json().get("choices") or []
+        message = (choices[0].get("message") or {}) if choices else {}
+        content = message.get("content")  # None gelebilir
+        return json.dumps(parse_model_output(content), ensure_ascii=False)
+
+
+class CmdWorker(QThread):
+    finished_result = Signal(str)
+
+    def __init__(self, cmd: str):
+        super().__init__()
+        self.cmd = cmd
+
+    def run(self):
         try:
-            resp = requests.post(NIM_URL, headers=headers, json=payload, timeout=45)
-            resp.raise_for_status()
-            raw = resp.json()["choices"][0]["message"]["content"].strip()
-            if raw.startswith("```"):
-                raw = raw.strip("`")
-                if raw.startswith("json"):
-                    raw = raw[4:].strip()
-            parsed = json.loads(raw)
-            self.finished_reply.emit(json.dumps(parsed, ensure_ascii=False))
+            script = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; " + self.cmd
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=25,
+                stdin=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            out = (proc.stdout or proc.stderr or "Komut tamamlandı.").strip()
+            append_log(f"CMD [{self.cmd}]: {out[:200]}")
+            self.finished_result.emit(json.dumps({"ok": proc.returncode == 0, "output": out[:400]}, ensure_ascii=False))
+        except subprocess.TimeoutExpired:
+            self.finished_result.emit(json.dumps({"ok": False, "output": "Komut 25 saniyede bitmedi, durduruldu."}, ensure_ascii=False))
         except Exception as exc:
-            self.finished_reply.emit(json.dumps({
-                "reply": f"NIM bağlantısında hata oluştu: {str(exc)[:110]}",
-                "state": "blocked",
-                "shape": "",
-                "cmd": ""
-            }, ensure_ascii=False))
+            self.finished_result.emit(json.dumps({"ok": False, "output": str(exc)}, ensure_ascii=False))
 
 
+# ----------------------------------------------------------------- bridge
 class EchoBridge(QObject):
     aiResponse = Signal(str)
     cmdResult = Signal(str)
+    cursorMoved = Signal(int, int)
 
     def __init__(self, window: "EchoOverlayWindow"):
         super().__init__()
         self.window = window
         self.history = []
-        self.worker = None
+        self._workers = set()  # çalışan thread'lere referans tut (GC ile yok olmasın)
+        self._nim_busy = False
+        self._cmd_busy = False
+
+    def _track(self, worker: QThread):
+        self._workers.add(worker)
+        worker.finished.connect(lambda w=worker: self._workers.discard(w))
 
     @Slot(result=str)
     def getInitInfo(self) -> str:
@@ -146,33 +268,55 @@ class EchoBridge(QObject):
         return json.dumps({
             "isNewPc": is_new_pc,
             "apiKey": cfg["apiKey"],
-            "model": cfg["model"]
+            "model": cfg["model"],
         }, ensure_ascii=False)
 
     @Slot(str, str)
     def saveConfig(self, api_key: str, model: str):
-        ECHO_DIR.mkdir(parents=True, exist_ok=True)
-        CFG_FILE.write_text(json.dumps({
-            "apiKey": api_key.strip(),
-            "model": (model.strip() or DEFAULT_MODEL)
-        }, indent=2), encoding="utf-8")
+        try:
+            ECHO_DIR.mkdir(parents=True, exist_ok=True)
+            CFG_FILE.write_text(json.dumps({
+                "apiKey": api_key.strip(),
+                "model": (model.strip() or DEFAULT_MODEL),
+            }, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    @Slot(str)
+    def setHitRects(self, rects_json: str):
+        self.window.set_hit_rects(rects_json)
 
     @Slot(bool)
     def setClickThrough(self, transparent: bool):
         self.window.set_click_through(transparent)
 
+    @Slot()
+    def focusWindow(self):
+        self.window.activateWindow()
+        self.window.raise_()
+
+    @Slot()
+    def quitApp(self):
+        self.window.quit_app()
+
     @Slot(str, str, str, bool)
     def askNim(self, text: str, api_key: str, model: str, include_screen: bool):
+        if self._nim_busy:
+            self.aiResponse.emit(packet("Önceki isteği hâlâ işliyorum, bitince tekrar yaz.", "thinking"))
+            return
+        self._nim_busy = True
+
         self.history.append({"role": "user", "text": text})
-        if len(self.history) > 8:
-            self.history = self.history[-8:]
+        self.history = self.history[-8:]
         append_log(f"Kullanıcı: {text}")
 
-        self.worker = NimWorker(api_key.strip(), model.strip(), list(self.history), include_screen)
-        self.worker.finished_reply.connect(self._on_nim_done)
-        self.worker.start()
+        worker = NimWorker(api_key.strip(), model.strip(), list(self.history), include_screen)
+        worker.finished_reply.connect(self._on_nim_done)
+        self._track(worker)
+        worker.start()
 
     def _on_nim_done(self, payload_str: str):
+        self._nim_busy = False
         try:
             data = json.loads(payload_str)
             reply = data.get("reply", "")
@@ -187,18 +331,21 @@ class EchoBridge(QObject):
     def runCommand(self, cmd: str):
         if not cmd.strip():
             return
-        try:
-            proc = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", cmd],
-                capture_output=True, text=True, timeout=25
-            )
-            out = (proc.stdout or proc.stderr or "Komut tamamlandı.").strip()
-            append_log(f"CMD [{cmd}]: {out[:200]}")
-            self.cmdResult.emit(json.dumps({"ok": proc.returncode == 0, "output": out[:400]}, ensure_ascii=False))
-        except Exception as exc:
-            self.cmdResult.emit(json.dumps({"ok": False, "output": str(exc)}, ensure_ascii=False))
+        if self._cmd_busy:
+            self.cmdResult.emit(json.dumps({"ok": False, "output": "Başka bir komut hâlâ çalışıyor."}, ensure_ascii=False))
+            return
+        self._cmd_busy = True
+        worker = CmdWorker(cmd)
+        worker.finished_result.connect(self._on_cmd_done)
+        self._track(worker)
+        worker.start()
+
+    def _on_cmd_done(self, payload_str: str):
+        self._cmd_busy = False
+        self.cmdResult.emit(payload_str)
 
 
+# ----------------------------------------------------------------- window
 class EchoOverlayWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -211,12 +358,17 @@ class EchoOverlayWindow(QMainWindow):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
 
-        screen = QGuiApplication.primaryScreen().geometry()
-        self.setGeometry(screen)
+        self.hit_rects = []
+        self._click_through = None
+        self._last_cursor = None
+
+        self.setGeometry(QGuiApplication.primaryScreen().geometry())
 
         self.view = QWebEngineView(self)
-        self.view.setGeometry(0, 0, screen.width(), screen.height())
+        self.setCentralWidget(self.view)
         self.view.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.view.setStyleSheet("background: transparent;")
         self.view.page().setBackgroundColor(QColor(0, 0, 0, 0))
         self.view.settings().setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, True)
 
@@ -228,8 +380,39 @@ class EchoOverlayWindow(QMainWindow):
         self.view.setUrl(QUrl.fromLocalFile(resource_path("ui.html")))
         self.show()
 
+        # Güvenli varsayılan: arayüz rect'leri gelene kadar masaüstü tıklanabilir kalsın
+        self.set_click_through(True)
+        self.timer = QTimer(self)
+        self.timer.setInterval(33)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start()
+
+    # -- click-through -------------------------------------------------------
+    def set_hit_rects(self, rects_json: str):
+        try:
+            rects = []
+            for l, t, r, b in json.loads(rects_json):
+                rects.append(QRect(int(l) - HIT_PADDING, int(t) - HIT_PADDING,
+                                   int(r - l) + 2 * HIT_PADDING, int(b - t) + 2 * HIT_PADDING))
+            self.hit_rects = rects
+        except Exception:
+            pass
+
+    def _tick(self):
+        local = self.mapFromGlobal(QCursor.pos())
+        key = (local.x(), local.y())
+        if key != self._last_cursor:
+            self._last_cursor = key
+            self.bridge.cursorMoved.emit(local.x(), local.y())
+
+        inside = any(rect.contains(local) for rect in self.hit_rects)
+        # Etkileşim sırasında (ör. yazı seçerken) fare dışarı kayarsa pencere tıklanabilir kalsın
+        if not inside and not self._click_through and QGuiApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            inside = True
+        self.set_click_through(not inside)
+
     def set_click_through(self, enable: bool):
-        if sys.platform != "win32":
+        if sys.platform != "win32" or enable == self._click_through:
             return
         try:
             hwnd = int(self.winId())
@@ -237,19 +420,79 @@ class EchoOverlayWindow(QMainWindow):
             WS_EX_LAYERED = 0x00080000
             WS_EX_TRANSPARENT = 0x00000020
             user32 = ctypes.windll.user32
+            user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+            user32.GetWindowLongW.restype = ctypes.c_long
+            user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+            user32.SetWindowLongW.restype = ctypes.c_long
             style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
             if enable:
-                user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED | WS_EX_TRANSPARENT)
+                new_style = style | WS_EX_LAYERED | WS_EX_TRANSPARENT
             else:
-                user32.SetWindowLongW(hwnd, GWL_EXSTYLE, (style | WS_EX_LAYERED) & ~WS_EX_TRANSPARENT)
+                new_style = (style | WS_EX_LAYERED) & ~WS_EX_TRANSPARENT
+            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_style)
+            self._click_through = enable
         except Exception:
             pass
 
+    # -- çıkış ---------------------------------------------------------------
+    def quit_app(self):
+        self.timer.stop()
+        QApplication.quit()
+        QTimer.singleShot(2000, lambda: os._exit(0))  # takılı thread varsa zorla kapat
+
+
+# ----------------------------------------------------------------- tray
+def make_tray_icon() -> QIcon:
+    pix = QPixmap(64, 64)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setBrush(QColor(56, 189, 248))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.drawEllipse(6, 6, 52, 52)
+    painter.setBrush(QColor(255, 255, 255))
+    painter.drawEllipse(20, 24, 8, 14)
+    painter.drawEllipse(36, 24, 8, 14)
+    painter.end()
+    return QIcon(pix)
+
+
+def setup_tray(app: QApplication, win: EchoOverlayWindow):
+    if not QSystemTrayIcon.isSystemTrayAvailable():
+        return None
+    tray = QSystemTrayIcon(make_tray_icon(), app)
+    tray.setToolTip("Echo")
+    menu = QMenu()
+
+    act_chat = QAction("Sohbeti aç", menu)
+    act_chat.triggered.connect(lambda: win.view.page().runJavaScript(
+        "document.getElementById('btnOpenChat').click();"))
+    act_toggle = QAction("Echo'yu gizle / göster", menu)
+    act_toggle.triggered.connect(lambda: win.setVisible(not win.isVisible()))
+    act_quit = QAction("Çıkış", menu)
+    act_quit.triggered.connect(win.quit_app)
+
+    menu.addAction(act_chat)
+    menu.addAction(act_toggle)
+    menu.addSeparator()
+    menu.addAction(act_quit)
+    tray.setContextMenu(menu)
+    tray.show()
+    tray._menu = menu  # referansları canlı tut
+    tray._actions = (act_chat, act_toggle, act_quit)
+    return tray
+
 
 def main():
+    install_crash_logger()
     app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
     win = EchoOverlayWindow()
-    sys.exit(app.exec())
+    tray = setup_tray(app, win)
+    code = app.exec()
+    if tray:
+        tray.hide()
+    os._exit(code)
 
 
 if __name__ == "__main__":
