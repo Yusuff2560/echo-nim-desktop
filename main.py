@@ -360,6 +360,7 @@ class EchoOverlayWindow(QMainWindow):
 
         self.hit_rects = []
         self._click_through = None
+        self._click_through_error = None
         self._last_cursor = None
 
         self.setGeometry(QGuiApplication.primaryScreen().geometry())
@@ -383,7 +384,7 @@ class EchoOverlayWindow(QMainWindow):
         # Güvenli varsayılan: arayüz rect'leri gelene kadar masaüstü tıklanabilir kalsın
         self.set_click_through(True)
         self.timer = QTimer(self)
-        self.timer.setInterval(33)
+        self.timer.setInterval(16)
         self.timer.timeout.connect(self._tick)
         self.timer.start()
 
@@ -399,7 +400,9 @@ class EchoOverlayWindow(QMainWindow):
             pass
 
     def _tick(self):
-        local = self.mapFromGlobal(QCursor.pos())
+        # Hit rectangles come from the WebView's CSS viewport, so convert the
+        # global cursor position into that widget's coordinates (not the window's).
+        local = self.view.mapFromGlobal(QCursor.pos())
         key = (local.x(), local.y())
         if key != self._last_cursor:
             self._last_cursor = key
@@ -419,20 +422,44 @@ class EchoOverlayWindow(QMainWindow):
             GWL_EXSTYLE = -20
             WS_EX_LAYERED = 0x00080000
             WS_EX_TRANSPARENT = 0x00000020
-            user32 = ctypes.windll.user32
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
             user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
             user32.GetWindowLongW.restype = ctypes.c_long
             user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
             user32.SetWindowLongW.restype = ctypes.c_long
+            user32.SetWindowPos.argtypes = [
+                wintypes.HWND, wintypes.HWND,
+                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                wintypes.UINT,
+            ]
+            user32.SetWindowPos.restype = wintypes.BOOL
             style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
             if enable:
                 new_style = style | WS_EX_LAYERED | WS_EX_TRANSPARENT
             else:
                 new_style = (style | WS_EX_LAYERED) & ~WS_EX_TRANSPARENT
-            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_style)
+            ctypes.set_last_error(0)
+            previous_style = user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_style)
+            if previous_style == 0 and ctypes.get_last_error():
+                raise ctypes.WinError(ctypes.get_last_error())
+            # Windows caches some style changes until SetWindowPos refreshes the frame.
+            refreshed = user32.SetWindowPos(
+                hwnd, None, 0, 0, 0, 0,
+                0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020,  # NOSIZE | NOMOVE | NOZORDER | NOACTIVATE | FRAMECHANGED
+            )
+            if not refreshed:
+                raise ctypes.WinError(ctypes.get_last_error())
+            actual_style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            if bool(actual_style & WS_EX_TRANSPARENT) != enable:
+                raise RuntimeError("Windows did not apply the requested click-through style")
             self._click_through = enable
-        except Exception:
-            pass
+            self._click_through_error = None
+        except Exception as exc:
+            # Leave the cached state unchanged so the next timer tick can retry.
+            error = str(exc)
+            if error != self._click_through_error:
+                append_log(f"Click-through güncellenemedi: {error}")
+                self._click_through_error = error
 
     # -- çıkış ---------------------------------------------------------------
     def quit_app(self):
