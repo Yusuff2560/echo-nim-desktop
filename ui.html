@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Echo Overlay</title>
+  <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+  <style>
+    * { box-sizing: border-box; user-select: none; }
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: transparent !important;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      color: #f8fafc;
+    }
+
+    #edgePulse {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 20;
+      opacity: 0;
+      box-shadow:
+        inset 0 0 46px 12px rgba(56, 189, 248, 0.52),
+        inset 0 0 115px 24px rgba(125, 211, 252, 0.25);
+      border: 3px solid rgba(125, 211, 252, 0.38);
+    }
+    #edgePulse.running { animation: edgeBreath 2.4s ease-in-out forwards; }
+    @keyframes edgeBreath {
+      0%   { opacity: 0; }
+      22%  { opacity: 0.85; }
+      46%  { opacity: 0.25; }
+      74%  { opacity: 0.90; }
+      100% { opacity: 0; }
+    }
+
+    #sideFlare {
+      position: fixed;
+      right: -14px;
+      top: 48%;
+      width: 260px;
+      height: 320px;
+      transform: translateY(-50%);
+      pointer-events: none;
+      z-index: 22;
+      opacity: 0;
+    }
+    #sideFlare.running { animation: flareOut 1.0s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+    .flare-core {
+      position: absolute; right: 12px; top: 50%; width: 16px; height: 165px;
+      transform: translateY(-50%); border-radius: 999px;
+      background: linear-gradient(180deg, transparent, #bae6fd 35%, #ffffff 50%, #38bdf8 65%, transparent);
+      filter: blur(5px); box-shadow: 0 0 44px 14px rgba(56, 189, 248, 0.72);
+    }
+    .flare-ray {
+      position: absolute; right: 16px; top: 50%; height: 3px; border-radius: 999px;
+      transform-origin: right center;
+      background: linear-gradient(270deg, rgba(224, 242, 254, 0.94), rgba(56, 189, 248, 0.38) 55%, transparent);
+    }
+    .flare-ray.r1 { width: 190px; transform: translateY(-50%) rotate(22deg); }
+    .flare-ray.r2 { width: 225px; transform: translateY(-50%) rotate(7deg); }
+    .flare-ray.r3 { width: 215px; transform: translateY(-50%) rotate(-9deg); }
+    .flare-ray.r4 { width: 180px; transform: translateY(-50%) rotate(-24deg); }
+    @keyframes flareOut {
+      0%   { opacity: 0; transform: translateY(-50%) scaleX(0.3); }
+      38%  { opacity: 0.95; transform: translateY(-50%) scaleX(1.06); }
+      100% { opacity: 0; transform: translateY(-50%) scaleX(1.25); }
+    }
+
+    .echo-dock {
+      position: fixed;
+      right: 34px;
+      top: 48%;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      z-index: 35;
+      pointer-events: none;
+    }
+    .stage-wrap {
+      position: relative;
+      width: 168px;
+      height: 168px;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      pointer-events: auto;
+      filter: drop-shadow(0 14px 28px rgba(0, 0, 0, 0.45));
+    }
+    #grokSvg { width: 100%; height: 100%; overflow: visible; }
+
+    .chat-panel {
+      width: 325px;
+      background: rgba(10, 17, 32, 0.88);
+      backdrop-filter: blur(20px);
+      border: 1px solid rgba(125, 211, 252, 0.28);
+      border-radius: 18px;
+      padding: 12px;
+      box-shadow: 0 20px 46px rgba(0, 0, 0, 0.52);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      transform: translateX(20px) scale(0.94);
+      opacity: 0;
+      pointer-events: none;
+      transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+    }
+    .chat-panel.open { transform: translateX(0) scale(1); opacity: 1; pointer-events: auto; }
+
+    .chat-msgs {
+      max-height: 175px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .msg { font-size: 12px; line-height: 1.42; padding: 7px 10px; border-radius: 12px; user-select: text; }
+    .msg-echo { background: rgba(30, 41, 59, 0.85); color: #e2e8f0; align-self: flex-start; }
+    .msg-user { background: rgba(14, 165, 233, 0.30); color: #f0f9ff; align-self: flex-end; }
+
+    .row-flex { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+    .tag { font-size: 10px; padding: 2px 7px; border-radius: 999px; background: rgba(56, 189, 248, 0.16); color: #7dd3fc; }
+    .btn-mini {
+      background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #f8fafc; border-radius: 8px; padding: 4px 8px; font-size: 11px; cursor: pointer;
+    }
+    .btn-mini:hover { background: rgba(56, 189, 248, 0.25); }
+
+    .chat-input {
+      width: 100%; background: rgba(2, 6, 23, 0.8); border: 1px solid rgba(148, 163, 184, 0.28);
+      border-radius: 10px; padding: 7px 10px; color: #fff; font-size: 12px; outline: none; user-select: text;
+    }
+
+    .cfg-box {
+      display: none; flex-direction: column; gap: 6px; padding: 8px;
+      background: rgba(2, 6, 23, 0.75); border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .cfg-box.open { display: flex; }
+    .cfg-box label { font-size: 10px; color: #94a3b8; }
+
+    .cmd-box {
+      display: none; flex-direction: column; gap: 6px; padding: 8px;
+      background: rgba(120, 53, 15, 0.35); border-radius: 12px; border: 1px solid rgba(250, 204, 21, 0.45);
+    }
+    .cmd-box.open { display: flex; }
+    .cmd-code { font-family: Consolas, monospace; font-size: 11px; color: #fef08a; word-break: break-all; }
+
+    .mini-bar {
+      position: fixed; right: 34px; bottom: 52px; z-index: 36;
+      display: flex; gap: 6px; opacity: 0; pointer-events: none; transition: opacity 0.3s ease;
+    }
+    .mini-bar.show { opacity: 1; pointer-events: auto; }
+  </style>
+</head>
+<body>
+  <div id="edgePulse"></div>
+  <div id="sideFlare">
+    <div class="flare-core"></div>
+    <div class="flare-ray r1"></div>
+    <div class="flare-ray r2"></div>
+    <div class="flare-ray r3"></div>
+    <div class="flare-ray r4"></div>
+  </div>
+
+  <div id="echoDock" class="echo-dock">
+    <div id="chatPanel" class="chat-panel">
+      <div class="row-flex">
+        <div class="row-flex">
+          <strong style="font-size:12px;color:#bae6fd;">ECHO</strong>
+          <span id="stateTag" class="tag">IDLE</span>
+        </div>
+        <div class="row-flex">
+          <span class="tag" style="background:rgba(52,211,153,0.16);color:#6ee7b7;">NIM VL</span>
+          <button id="btnCfg" type="button" class="btn-mini">Ayar</button>
+          <button id="btnHide" type="button" class="btn-mini">Gizle</button>
+        </div>
+      </div>
+
+      <div id="cfgBox" class="cfg-box">
+        <label>NVIDIA NIM API Key (nvapi-...)</label>
+        <input id="apiKeyInput" type="password" class="chat-input" placeholder="nvapi-..." />
+        <label>Model</label>
+        <input id="modelInput" type="text" class="chat-input" value="nvidia/nemotron-3.5-super-vl-120b-a12b" />
+        <label style="display:flex;align-items:center;gap:6px;color:#e2e8f0;cursor:pointer;">
+          <input id="chkScreen" type="checkbox" checked /> Ekran görüntüsü gönder
+        </label>
+        <button id="btnSaveCfg" type="button" class="btn-mini">Kaydet</button>
+      </div>
+
+      <div id="chatMsgs" class="chat-msgs"></div>
+
+      <div id="cmdBox" class="cmd-box">
+        <div style="font-size:11px;color:#fde047;">Komut Onayı:</div>
+        <div id="cmdText" class="cmd-code"></div>
+        <div class="row-flex">
+          <button id="btnRunCmd" type="button" class="btn-mini">Çalıştır</button>
+          <button id="btnSkipCmd" type="button" class="btn-mini">İptal</button>
+        </div>
+      </div>
+
+      <form id="chatForm" class="row-flex">
+        <input id="chatInput" type="text" class="chat-input" placeholder="Echo'ya yaz... (Enter)" autocomplete="off" />
+        <button type="submit" class="btn-mini">Gönder</button>
+      </form>
+    </div>
+
+    <div id="stageWrap" class="stage-wrap">
+      <svg id="grokSvg" viewBox="-150 -150 300 300">
+        <defs>
+          <radialGradient id="bodySphereGrad" cx="38%" cy="32%" r="68%" fx="34%" fy="28%"></radialGradient>
+          <clipPath id="bodyClip">
+            <path id="clipPathEl" d="" />
+          </clipPath>
+        </defs>
+        <g id="headGroup">
+          <path id="bodyPath" fill="url(#bodySphereGrad)" />
+          <g id="eyesGroup" clip-path="url(#bodyClip)">
+            <path id="eyeLeft" fill="#ffffff" />
+            <path id="eyeRight" fill="#ffffff" />
+          </g>
+        </g>
+      </svg>
+    </div>
+  </div>
+
+  <div id="miniBar" class="mini-bar">
+    <button id="btnReplayUsb" type="button" class="btn-mini">USB Açılış</button>
+    <button id="btnOpenChat" type="button" class="btn-mini">Sohbet</button>
+    <button id="btnTheme" type="button" class="btn-mini">Echo Mavi</button>
+  </div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      class Spring {
+        constructor(val = 0, omega = 11, zeta = 0.85) {
+          this.x = val; this.v = 0; this.target = val; this.omega = omega; this.zeta = zeta;
+        }
+        set(t) { this.target = t; }
+        snap(v) { this.x = v; this.target = v; this.v = 0; }
+        impulse(vel) { this.v += vel; }
+        step(dt) {
+          const h = 1 / 120;
+          let rem = Math.min(dt, 0.1);
+          while (rem > 1e-6) {
+            const d = Math.min(h, rem);
+            this.v += (-2 * this.zeta * this.omega * this.v - this.omega * this.omega * (this.x - this.target)) * d;
+            this.x += this.v * d;
+            rem -= d;
+          }
+          return this.x;
+        }
+      }
+
+      const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+      const lerp = (a, b, t) => a + (b - a) * t;
+      const smoothstep = (e0, e1, x) => {
+        const t = clamp((x - e0) / (e1 - e0), 0, 1);
+        return t * t * (3 - 2 * t);
+      };
+      const f2 = (n) => Math.round(n * 100) / 100;
+      const DEG = Math.PI / 180;
+
+      const SAMPLES = 96;
+      function makeShape(kind) {
+        const arr = new Float32Array(SAMPLES);
+        for (let i = 0; i < SAMPLES; i++) {
+          const a = (i / SAMPLES) * Math.PI * 2;
+          const ca = Math.cos(a), sa = Math.sin(a);
+          let r = 1.0;
+          if (kind === "squircle") {
+            r = 1.02 / Math.pow(Math.pow(Math.abs(ca), 3.4) + Math.pow(Math.abs(sa), 3.4), 1 / 3.4);
+          } else if (kind === "star") {
+            r = 0.88 + 0.19 * Math.cos(6 * (a - Math.PI / 2));
+          } else if (kind === "heart") {
+            const t = a + Math.PI / 2, s = Math.sin(t), c = Math.cos(t);
+            r = clamp((0.88 - 0.18 * s + 0.16 * Math.sqrt(Math.abs(c)) / (1.35 + s * 0.55)) * 0.96, 0.55, 1.15);
+          } else if (kind === "cloud") {
+            const lobes = [[-0.44, 0.16, 0.52], [0.44, 0.16, 0.50], [0, 0.24, 0.56], [-0.22, -0.24, 0.52], [0.28, -0.20, 0.48]];
+            let best = 0.72;
+            for (const [cx, cy, cr] of lobes) {
+              const d = ca * cx + sa * cy;
+              const g = d * d - (cx * cx + cy * cy) + cr * cr;
+              if (g > 0) best = Math.max(best, d + Math.sqrt(g));
+            }
+            r = best * 1.04;
+          } else if (kind === "hexagon") {
+            const seg = Math.PI / 3;
+            const local = ((a % seg) + seg) % seg - seg / 2;
+            r = lerp((Math.cos(seg / 2) / Math.cos(local)) * 0.98, 1.0, 0.18);
+          }
+          arr[i] = r;
+        }
+        return arr;
+      }
+
+      const SHAPES = {
+        sphere: makeShape("sphere"),
+        squircle: makeShape("squircle"),
+        star: makeShape("star"),
+        heart: makeShape("heart"),
+        cloud: makeShape("cloud"),
+        hexagon: makeShape("hexagon")
+      };
+
+      function morphPath(aArr, bArr, blend, rad) {
+        let d = "";
+        for (let i = 0; i < SAMPLES; i++) {
+          const ang = (i / SAMPLES) * Math.PI * 2;
+          const r = lerp(aArr[i], bArr[i], blend) * rad;
+          const x = f2(Math.cos(ang) * r), y = f2(Math.sin(ang) * r);
+          d += (i === 0 ? `M ${x} ${y}` : ` L ${x} ${y}`);
+        }
+        return d + " Z";
+      }
+
+      const bodySphereGrad = document.getElementById("bodySphereGrad");
+      const stops = [];
+      for (let u = 0; u < 49; u++) {
+        const el = document.createElementNS("http://www.w3.org/2000/svg", "stop");
+        const off = 1 - Math.pow(1 - u / 48, 2);
+        el.setAttribute("offset", off.toFixed(4));
+        bodySphereGrad.appendChild(el);
+        stops.push({ el, t: off });
+      }
+
+      const mix = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+      const toRgb = (rgb) => `rgb(${Math.round(clamp(rgb[0], 0, 1) * 255)},${Math.round(clamp(rgb[1], 0, 1) * 255)},${Math.round(clamp(rgb[2], 0, 1) * 255)})`;
+
+      function applyShader(cfg, midT) {
+        for (const { el, t } of stops) {
+          let c = mix(cfg.inner, cfg.mid, smoothstep(0, Math.max(0.08, midT), t));
+          c = mix(c, cfg.rim, smoothstep(Math.min(0.92, midT), 1.0, t));
+          const limb = 0.9 + 0.1 * Math.pow(Math.max(0, 1 - t * t), 0.225);
+          el.setAttribute("stop-color", toRgb([c[0] * limb, c[1] * limb, c[2] * limb]));
+        }
+      }
+
+      const STATE_CFG = {
+        idle: { label: "IDLE", scale: 1.0, h: 0.45, happy: 0, echo: { inner: [0.06, 0.18, 0.34], mid: [0.08, 0.38, 0.62], rim: [0.26, 0.80, 1.0] }, grok: { inner: [0.13, 0.14, 0.18], mid: [0.05, 0.06, 0.08], rim: [0.24, 0.72, 0.96] } },
+        discover: { label: "YENİ PC", scale: 1.0, h: 0.48, happy: 0.1, echo: { inner: [0.06, 0.20, 0.36], mid: [0.10, 0.42, 0.70], rim: [0.30, 0.84, 1.0] }, grok: { inner: [0.14, 0.16, 0.20], mid: [0.06, 0.07, 0.10], rim: [0.32, 0.78, 1.0] } },
+        greeting: { label: "SELAM", scale: 1.05, h: 0.38, happy: 0.95, echo: { inner: [0.06, 0.22, 0.36], mid: [0.12, 0.48, 0.76], rim: [0.34, 0.88, 1.0] }, grok: { inner: [0.14, 0.17, 0.22], mid: [0.06, 0.08, 0.11], rim: [0.36, 0.82, 1.0] } },
+        curious: { label: "MERAKLI", scale: 1.0, h: 0.50, happy: 0, echo: { inner: [0.08, 0.18, 0.36], mid: [0.16, 0.44, 0.80], rim: [0.42, 0.74, 1.0] }, grok: { inner: [0.14, 0.16, 0.22], mid: [0.06, 0.08, 0.12], rim: [0.38, 0.68, 1.0] } },
+        thinking: { label: "DÜŞÜNÜYOR", scale: 0.85, h: 0.40, happy: 0, echo: { inner: [0.14, 0.08, 0.28], mid: [0.34, 0.18, 0.64], rim: [0.74, 0.50, 1.0] }, grok: { inner: [0.16, 0.13, 0.22], mid: [0.07, 0.05, 0.11], rim: [0.72, 0.48, 1.0] } },
+        working: { label: "ÇALIŞIYOR", scale: 0.86, h: 0.32, happy: 0, echo: { inner: [0.22, 0.11, 0.04], mid: [0.58, 0.28, 0.08], rim: [1.0, 0.62, 0.24] }, grok: { inner: [0.18, 0.14, 0.11], mid: [0.08, 0.06, 0.04], rim: [1.0, 0.60, 0.22] } },
+        alerting: { label: "ONAY", scale: 0.90, h: 0.49, happy: 0, echo: { inner: [0.22, 0.17, 0.04], mid: [0.60, 0.46, 0.08], rim: [1.0, 0.84, 0.22] }, grok: { inner: [0.18, 0.16, 0.10], mid: [0.08, 0.07, 0.04], rim: [1.0, 0.84, 0.22] } },
+        finished: { label: "BİTTİ", scale: 0.95, h: 0.36, happy: 1.0, echo: { inner: [0.04, 0.20, 0.11], mid: [0.10, 0.52, 0.28], rim: [0.22, 0.92, 0.56] }, grok: { inner: [0.11, 0.18, 0.14], mid: [0.04, 0.08, 0.06], rim: [0.22, 0.90, 0.54] } },
+        blocked: { label: "HATA", scale: 0.94, h: 0.34, happy: -0.65, echo: { inner: [0.24, 0.05, 0.05], mid: [0.62, 0.14, 0.14], rim: [1.0, 0.34, 0.34] }, grok: { inner: [0.20, 0.11, 0.12], mid: [0.09, 0.04, 0.05], rim: [1.0, 0.34, 0.34] } },
+        drowsy: { label: "UYKULU", scale: 0.98, h: 0.36, happy: 0, echo: { inner: [0.08, 0.10, 0.24], mid: [0.18, 0.22, 0.50], rim: [0.50, 0.56, 0.96] }, grok: { inner: [0.12, 0.12, 0.18], mid: [0.05, 0.05, 0.09], rim: [0.48, 0.54, 0.94] } }
+      };
+
+      const sp = {
+        dockX: new Spring(260, 11.5, 0.78),
+        dockOp: new Spring(0, 10, 1.0),
+        yaw: new Spring(0, 10.5, 0.84),
+        pitch: new Spring(0, 10.5, 0.84),
+        roll: new Spring(0, 10, 0.82),
+        scale: new Spring(1.0, 12, 0.82),
+        squash: new Spring(0, 16, 0.62),
+        lid: new Spring(0, 26, 0.95),
+        eyeH: new Spring(0.45, 13, 0.85),
+        happy: new Spring(0, 12, 0.82),
+        morph: new Spring(1, 10, 0.85)
+      };
+
+      let curState = "idle", echoBlue = true, prevShape = "sphere", curShape = "sphere";
+      let lookOverride = null, blinkActive = false, blinkT = 0, autoBlink = 3.0;
+      let pointer = { x: window.innerWidth * 0.5, y: window.innerHeight * 0.5 };
+      let timers = [], pendingCmd = "";
+      let bridge = null;
+
+      const edgePulse = document.getElementById("edgePulse");
+      const sideFlare = document.getElementById("sideFlare");
+      const echoDock = document.getElementById("echoDock");
+      const chatPanel = document.getElementById("chatPanel");
+      const chatMsgs = document.getElementById("chatMsgs");
+      const chatInput = document.getElementById("chatInput");
+      const stateTag = document.getElementById("stateTag");
+      const miniBar = document.getElementById("miniBar");
+      const cfgBox = document.getElementById("cfgBox");
+      const apiKeyInput = document.getElementById("apiKeyInput");
+      const modelInput = document.getElementById("modelInput");
+      const chkScreen = document.getElementById("chkScreen");
+      const cmdBox = document.getElementById("cmdBox");
+      const cmdText = document.getElementById("cmdText");
+      const stageWrap = document.getElementById("stageWrap");
+
+      function addMsg(who, txt) {
+        const d = document.createElement("div");
+        d.className = `msg ${who === "user" ? "msg-user" : "msg-echo"}`;
+        d.textContent = txt;
+        chatMsgs.appendChild(d);
+        chatMsgs.scrollTop = chatMsgs.scrollHeight;
+      }
+
+      function setState(name) {
+        const cfg = STATE_CFG[name] || STATE_CFG.idle;
+        curState = name;
+        if (name !== "discover") lookOverride = null;
+        stateTag.textContent = cfg.label;
+        sp.scale.set(cfg.scale);
+        sp.eyeH.set(cfg.h);
+        sp.happy.set(cfg.happy);
+      }
+
+      function setShape(name) {
+        if (!SHAPES[name] || name === curShape) return;
+        prevShape = curShape; curShape = name;
+        sp.morph.snap(0); sp.morph.set(1); sp.squash.impulse(2.8);
+      }
+
+      function blink() { blinkActive = true; blinkT = 0; }
+
+      function runDiscovery(isNewPc) {
+        setState("discover");
+        chatMsgs.innerHTML = "";
+        timers.push(setTimeout(() => {
+          lookOverride = { yaw: -35, pitch: -5, roll: -5 };
+          blink();
+          chatPanel.classList.add("open");
+          addMsg("echo", isNewPc ? "Hmm... C:\\Echo\\log.txt bulamadım. Burası yeni bir PC!" : "Sistemi taradım, C:\\Echo\\log.txt kaydı hazır.");
+        }, 500));
+        timers.push(setTimeout(() => {
+          lookOverride = { yaw: -20, pitch: 18, roll: 10 };
+          addMsg("echo", "Etrafa şöyle bir baktım, ekran ve süreçler izleniyor.");
+        }, 2300));
+        timers.push(setTimeout(() => {
+          lookOverride = null;
+          setState("greeting");
+          addMsg("echo", "Selam! Ben Echo. Ekranını görebiliyorum — bugün neye bakalım?");
+          chatInput.focus();
+        }, 4200));
+        timers.push(setTimeout(() => { if (curState === "greeting") setState("idle"); }, 6400));
+      }
+
+      function playUsbSequence(isNewPc = true) {
+        timers.forEach(clearTimeout); timers = [];
+        chatPanel.classList.remove("open");
+        miniBar.classList.remove("show");
+        edgePulse.classList.remove("running");
+        sideFlare.classList.remove("running");
+        sp.dockX.snap(260); sp.dockOp.snap(0);
+        void edgePulse.offsetWidth;
+
+        edgePulse.classList.add("running");
+        timers.push(setTimeout(() => sideFlare.classList.add("running"), 2100));
+        timers.push(setTimeout(() => {
+          sp.dockX.set(0); sp.dockOp.set(1);
+          miniBar.classList.add("show");
+          runDiscovery(isNewPc);
+        }, 2500));
+      }
+
+      function rot3(v, pitch, yaw, roll) {
+        let [x, y, z] = v;
+        const cy = Math.cos(yaw), sy = Math.sin(yaw);
+        [x, z] = [x * cy + z * sy, -x * sy + z * cy];
+        const cp = Math.cos(pitch), spn = Math.sin(pitch);
+        [y, z] = [y * cp - z * spn, y * spn + z * cp];
+        const cr = Math.cos(roll), sr = Math.sin(roll);
+        return [x * cr - y * sr, x * sr + y * cr, z];
+      }
+
+      function eyePath(side, p) {
+        const open = clamp(1 - p.lid * 0.91, 0.08, 1.0);
+        const effH = Math.max(0.04, p.h * open), effW = 0.21 * (1 + p.lid * 0.14);
+        const az0 = side * 0.44 * 0.82, el0 = 0.04 * 0.78;
+        const pts = [];
+        for (let i = 0; i < 24; i++) {
+          const th = (i / 24) * Math.PI * 2, ca = Math.cos(th), sa = Math.sin(th);
+          let lx = ca * effW * 0.5, ly = sa * effH * 0.5;
+          if (Math.abs(p.happy) > 0.02 && p.lid < 0.45) {
+            const nx = lx / Math.max(0.02, effW * 0.5);
+            ly -= p.happy > 0 ? p.happy * (1 - nx * nx) * effH * 0.52 : -p.happy * side * nx * effH * 0.25;
+          }
+          const az = az0 + lx * 1.18, el = el0 + ly * 1.18, cEl = Math.cos(el);
+          const [rx, ry, rz] = rot3([Math.sin(az) * cEl, Math.sin(el), Math.cos(az) * cEl], p.pitch, p.yaw, p.roll);
+          const hs = rz < 0.03 ? clamp((rz + 0.12) / 0.15, 0, 1) : 1;
+          pts.push({ x: rx * 82 * hs, y: ry * 82 * hs, vis: rz > -0.02 });
+        }
+        if (!pts.some((pt) => pt.vis)) return "";
+        return pts.map((pt, idx) => `${idx === 0 ? "M" : "L"} ${f2(pt.x)} ${f2(pt.y)}`).join(" ") + " Z";
+      }
+
+      document.getElementById("btnCfg").addEventListener("click", () => cfgBox.classList.toggle("open"));
+      document.getElementById("btnHide").addEventListener("click", () => {
+        chatPanel.classList.remove("open");
+        cfgBox.classList.remove("open");
+      });
+      document.getElementById("btnOpenChat").addEventListener("click", () => {
+        chatPanel.classList.add("open");
+        chatInput.focus();
+      });
+      document.getElementById("btnReplayUsb").addEventListener("click", () => playUsbSequence(false));
+      document.getElementById("btnTheme").addEventListener("click", (e) => {
+        echoBlue = !echoBlue;
+        e.target.textContent = echoBlue ? "Echo Mavi" : "Grok Orijinal";
+      });
+      stageWrap.addEventListener("click", () => {
+        sp.squash.impulse(5.0); blink();
+        chatPanel.classList.add("open"); chatInput.focus();
+      });
+
+      document.getElementById("btnSaveCfg").addEventListener("click", () => {
+        bridge?.saveConfig(apiKeyInput.value, modelInput.value);
+        cfgBox.classList.remove("open");
+        addMsg("echo", "NIM ayarları kaydedildi.");
+      });
+
+      document.getElementById("chatForm").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const txt = chatInput.value.trim();
+        if (!txt) return;
+        chatInput.value = "";
+        addMsg("user", txt);
+        setState("thinking");
+        if (bridge) {
+          bridge.askNim(txt, apiKeyInput.value, modelInput.value, chkScreen.checked);
+        } else {
+          setTimeout(() => {
+            setState("finished");
+            addMsg("echo", "Tarayıcı önizlemesindesin; Python uygulamasında NVIDIA NIM devreye girer.");
+          }, 700);
+        }
+      });
+
+      document.getElementById("btnRunCmd").addEventListener("click", () => {
+        if (!pendingCmd) return;
+        const c = pendingCmd; pendingCmd = ""; cmdBox.classList.remove("open");
+        setState("working");
+        bridge?.runCommand(c);
+      });
+      document.getElementById("btnSkipCmd").addEventListener("click", () => {
+        pendingCmd = ""; cmdBox.classList.remove("open");
+        setState("idle");
+        addMsg("echo", "Komut iptal edildi.");
+      });
+
+      window.addEventListener("pointermove", (e) => { pointer.x = e.clientX; pointer.y = e.clientY; });
+
+      let last = performance.now(), elapsed = 0;
+      function loop(now) {
+        const dt = Math.min(0.05, (now - last) / 1000);
+        last = now; elapsed += dt;
+
+        autoBlink -= dt;
+        if (autoBlink <= 0 && !blinkActive) { blink(); autoBlink = 3.2 + Math.random() * 2.5; }
+        let bVal = 0;
+        if (blinkActive) {
+          blinkT += dt;
+          if (blinkT >= 0.26) blinkActive = false;
+          else { const u = blinkT / 0.26; bVal = u < 0.45 ? smoothstep(0, 0.45, u) : 1 - smoothstep(0.45, 1, u); }
+        }
+        sp.lid.set(bVal);
+
+        let tYaw = Math.sin(elapsed * 1.1) * 4 * DEG, tPitch = Math.cos(elapsed * 0.9) * 2.5 * DEG, tRoll = Math.sin(elapsed * 0.8) * 2 * DEG;
+        if (lookOverride) {
+          tYaw = lookOverride.yaw * DEG; tPitch = lookOverride.pitch * DEG; tRoll = lookOverride.roll * DEG;
+        } else {
+          const r = stageWrap.getBoundingClientRect();
+          tYaw += clamp((pointer.x - (r.left + r.width / 2)) / 360, -1, 1) * 26 * DEG;
+          tPitch += clamp((pointer.y - (r.top + r.height / 2)) / 280, -1, 1) * 18 * DEG;
+        }
+        sp.yaw.set(tYaw); sp.pitch.set(tPitch); sp.roll.set(tRoll);
+
+        const dx = sp.dockX.step(dt), dop = sp.dockOp.step(dt);
+        const yaw = sp.yaw.step(dt), pitch = sp.pitch.step(dt), roll = sp.roll.step(dt);
+        const sc = sp.scale.step(dt), sq = sp.squash.step(dt), lid = sp.lid.step(dt);
+        const h = sp.eyeH.step(dt), hap = sp.happy.step(dt), mBlend = clamp(sp.morph.step(dt), 0, 1);
+
+        echoDock.style.transform = `translate(${dx.toFixed(1)}px, -50%)`;
+        echoDock.style.opacity = clamp(dop, 0, 1).toFixed(3);
+
+        const cfg = STATE_CFG[curState] || STATE_CFG.idle;
+        applyShader(echoBlue ? cfg.echo : cfg.grok, 0.5 + 0.2 * Math.sin((elapsed * 1000) / 860));
+
+        const d = morphPath(SHAPES[prevShape], SHAPES[curShape], mBlend, 84);
+        document.getElementById("bodyPath").setAttribute("d", d);
+        document.getElementById("clipPathEl").setAttribute("d", d);
+
+        const ep = { pitch, yaw, roll, lid, h, happy: hap };
+        document.getElementById("eyeLeft").setAttribute("d", eyePath(-1, ep));
+        document.getElementById("eyeRight").setAttribute("d", eyePath(1, ep));
+
+        const sx = sc * (1 + sq * 0.08), sy = sc * (1 - sq * 0.08);
+        document.getElementById("headGroup").setAttribute("transform", `scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`);
+
+        requestAnimationFrame(loop);
+      }
+
+      window.addEventListener("DOMContentLoaded", () => {
+        requestAnimationFrame(loop);
+        if (window.qt && window.qt.webChannelTransport) {
+          new QWebChannel(window.qt.webChannelTransport, (ch) => {
+            bridge = ch.objects.echoBridge;
+            bridge.aiResponse.connect((raw) => {
+              try {
+                const obj = JSON.parse(raw);
+                if (obj.reply) addMsg("echo", obj.reply);
+                if (obj.shape && SHAPES[obj.shape]) setShape(obj.shape);
+                if (obj.cmd) {
+                  pendingCmd = obj.cmd;
+                  cmdText.textContent = obj.cmd;
+                  cmdBox.classList.add("open");
+                  setState("alerting");
+                } else {
+                  setState(STATE_CFG[obj.state] ? obj.state : "idle");
+                }
+              } catch {
+                setState("idle");
+              }
+            });
+            bridge.cmdResult.connect((raw) => {
+              try {
+                const res = JSON.parse(raw);
+                addMsg("echo", res.output || "Tamamlandı.");
+              } catch {}
+              setState("finished");
+            });
+            bridge.getInitInfo((infoRaw) => {
+              let isNew = true;
+              try {
+                const info = JSON.parse(infoRaw);
+                isNew = !!info.isNewPc;
+                if (info.apiKey) apiKeyInput.value = info.apiKey;
+                if (info.model) modelInput.value = info.model;
+              } catch {}
+              playUsbSequence(isNew);
+            });
+          });
+        } else {
+          playUsbSequence(true);
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
