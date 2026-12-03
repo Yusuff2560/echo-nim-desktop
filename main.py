@@ -12,10 +12,10 @@ from pathlib import Path
 
 import requests
 from PIL import ImageGrab
-from PySide6.QtCore import QObject, QRect, QThread, QTimer, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QFile, QIODevice, QObject, QRect, QThread, QTimer, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QAction, QColor, QCursor, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtWebChannel import QWebChannel
-from PySide6.QtWebEngineCore import QWebEngineSettings
+from PySide6.QtWebEngineCore import QWebEngineScript, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication, QMainWindow, QMenu, QSystemTrayIcon
 
@@ -391,6 +391,18 @@ class EchoOverlayWindow(QMainWindow):
         self.channel = QWebChannel(self.view.page())
         self.channel.registerObject("echoBridge", self.bridge)
         self.view.page().setWebChannel(self.channel)
+        channel_js = QFile(":/qtwebchannel/qwebchannel.js")
+        if channel_js.open(QIODevice.OpenModeFlag.ReadOnly):
+            channel_script = QWebEngineScript()
+            channel_script.setName("Echo QWebChannel bootstrap")
+            channel_script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+            channel_script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+            channel_script.setSourceCode(bytes(channel_js.readAll()).decode("utf-8"))
+            self.view.page().scripts().insert(channel_script)
+            channel_js.close()
+            append_log("Qt WebChannel JS enjekte edildi.")
+        else:
+            append_log("Qt WebChannel JS resource okunamadı; yerel input fallback açık kalacak.")
 
         self.view.setUrl(QUrl.fromLocalFile(resource_path("ui.html")))
         self.show()

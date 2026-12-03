@@ -166,6 +166,7 @@ def cursor_matches_last_position():
 
 def run_smoke():
     wait_until(lambda: window._page_loaded, "local WebEngine page load")
+    wait_until(lambda: window._bridge_ready, "WebChannel initialization", timeout=10.0)
     assert window.view.hasMouseTracking(), "QWebEngineView mouse tracking is disabled"
     wait_until(lambda: window._hit_payload_received, "direct hitbox query response", timeout=10.0)
     channel_deadline = time.monotonic() + 2.0
@@ -185,8 +186,13 @@ def run_smoke():
         "visible menu controls",
         timeout=10.0,
     )
+    wait_until(
+        lambda: js_bool("document.getElementById('chatPanel').classList.contains('open')"),
+        "visible chat controls",
+        timeout=10.0,
+    )
 
-    # If WebChannel is available, test it, then force the direct no-channel fallback.
+    # Exercise both cursor routes: Qt WebChannel and the direct no-channel fallback.
     pointer_before = eval_js("window.echoGetPointer()")
     pointer_before = json.loads(pointer_before)
     css_x = min(max(pointer_before["x"] + 35, 50), window.view.width() - 50)
@@ -251,4 +257,4 @@ if failures:
     raise failures[0]
 if exit_code != 0:
     raise SystemExit(exit_code)
-print("PASS: real cursor movement, no-channel fallback, Ayar, Gizle, and X", flush=True)
+print("PASS: real cursor movement, WebChannel and fallback, Ayar, Gizle, and X", flush=True)
