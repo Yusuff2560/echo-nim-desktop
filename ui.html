@@ -113,10 +113,13 @@
     .chat-msgs {
       max-height: 175px;
       overflow-y: auto;
+      scrollbar-width: none;
+      -ms-overflow-style: none;
       display: flex;
       flex-direction: column;
       gap: 6px;
     }
+    .chat-msgs::-webkit-scrollbar { display: none; width: 0; }
     .msg { font-size: 12px; line-height: 1.42; padding: 7px 10px; border-radius: 12px; user-select: text; }
     .msg-echo { background: rgba(30, 41, 59, 0.85); color: #e2e8f0; align-self: flex-start; }
     .msg-user { background: rgba(14, 165, 233, 0.30); color: #f0f9ff; align-self: flex-end; }
@@ -520,9 +523,8 @@
       });
 
       document.getElementById("btnSaveCfg").addEventListener("click", () => {
-        bridge?.saveConfig(apiKeyInput.value, modelInput.value);
-        cfgBox.classList.remove("open");
-        addMsg("echo", "NIM ayarları kaydedildi.");
+        if (bridge) bridge.saveConfig(apiKeyInput.value, modelInput.value);
+        else addMsg("echo", "Ayarlar yalnızca Python uygulamasında kaydedilebilir.");
       });
 
       document.getElementById("chatForm").addEventListener("submit", (e) => {
@@ -634,6 +636,10 @@
           new QWebChannel(window.qt.webChannelTransport, (ch) => {
             bridge = ch.objects.echoBridge;
             bridge.cursorMoved.connect((x, y) => { pointer.x = x; pointer.y = y; });
+            bridge.configResult.connect((message) => {
+              addMsg("echo", message);
+              if (message === "NIM ayarları kaydedildi.") cfgBox.classList.remove("open");
+            });
             bridge.aiResponse.connect((raw) => {
               try {
                 const obj = JSON.parse(raw);

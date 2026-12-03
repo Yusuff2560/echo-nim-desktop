@@ -21,9 +21,15 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QMenu, QSystemTrayIcon
 
 NIM_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 DEFAULT_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
-ECHO_DIR = Path(r"C:\Echo")
+if os.name == "nt":
+    ECHO_DIR = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "Echo"
+else:
+    ECHO_DIR = Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state")) / "Echo"
+LEGACY_ECHO_DIR = Path(r"C:\Echo")
 LOG_FILE = ECHO_DIR / "log.txt"
 CFG_FILE = ECHO_DIR / "config.json"
+LEGACY_LOG_FILE = LEGACY_ECHO_DIR / "log.txt"
+LEGACY_CFG_FILE = LEGACY_ECHO_DIR / "config.json"
 CRASH_FILE = ECHO_DIR / "crash.log"
 
 MAX_TOKENS = 4096
@@ -239,6 +245,7 @@ class CmdWorker(QThread):
 class EchoBridge(QObject):
     aiResponse = Signal(str)
     cmdResult = Signal(str)
+    configResult = Signal(str)
     cursorMoved = Signal(int, int)
 
     def __init__(self, window: "EchoOverlayWindow"):
@@ -256,16 +263,20 @@ class EchoBridge(QObject):
     @Slot(result=str)
     def getInitInfo(self) -> str:
         self.window.mark_bridge_ready()
-        is_new_pc = not LOG_FILE.exists()
+        is_new_pc = not LOG_FILE.exists() and not LEGACY_LOG_FILE.exists()
         if is_new_pc:
             append_log("Echo ilk kurulum: Yeni PC algılandı.")
-        cfg = {"apiKey": os.environ.get("NVIDIA_API_KEY", ""), "model": DEFAULT_MODEL}
-        if CFG_FILE.exists():
+        env_api_key = os.environ.get("NVIDIA_API_KEY", "").strip()
+        cfg = {"apiKey": "", "model": DEFAULT_MODEL}
+        config_path = CFG_FILE if CFG_FILE.exists() else LEGACY_CFG_FILE
+        if config_path.exists():
             try:
-                saved = json.loads(CFG_FILE.read_text(encoding="utf-8"))
+                saved = json.loads(config_path.read_text(encoding="utf-8"))
                 cfg.update({k: v for k, v in saved.items() if v})
             except Exception:
                 pass
+        if env_api_key:
+            cfg["apiKey"] = env_api_key
         return json.dumps({
             "isNewPc": is_new_pc,
             "apiKey": cfg["apiKey"],
@@ -280,8 +291,10 @@ class EchoBridge(QObject):
                 "apiKey": api_key.strip(),
                 "model": (model.strip() or DEFAULT_MODEL),
             }, indent=2), encoding="utf-8")
-        except Exception:
-            pass
+        except Exception as exc:
+            self.configResult.emit(f"Ayarlar kaydedilemedi: {exc}")
+            return
+        self.configResult.emit("NIM ayarları kaydedildi.")
 
     @Slot(str)
     def setHitRects(self, rects_json: str):

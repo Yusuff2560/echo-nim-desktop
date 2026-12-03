@@ -127,6 +127,16 @@ def send_left_click():
         raise ctypes.WinError(ctypes.get_last_error())
 
 
+def send_mouse_wheel(delta):
+    event = INPUT()
+    event.type = 0  # INPUT_MOUSE
+    event.mi.mouseData = ctypes.c_uint32(delta).value
+    event.mi.dwFlags = 0x0800  # MOUSEEVENTF_WHEEL
+    sent = user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(INPUT))
+    if sent != 1:
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
 def element_center(element_id):
     script = (
         "(() => { const e=document.getElementById(" + json.dumps(element_id) + ");"
@@ -190,6 +200,32 @@ def run_smoke():
         lambda: js_bool("document.getElementById('chatPanel').classList.contains('open')"),
         "visible chat controls",
         timeout=10.0,
+    )
+
+    scroll_style = eval_js(
+        "(() => { const e=document.getElementById('chatMsgs'); const s=getComputedStyle(e);"
+        "const w=getComputedStyle(e,'::-webkit-scrollbar');"
+        "return JSON.stringify({overflow:s.overflowY, hidden:s.scrollbarWidth==='none' || w.display==='none' || w.width==='0px'}); })()"
+    )
+    scroll_style = json.loads(scroll_style)
+    assert scroll_style["overflow"] == "auto", f"chat message wheel scrolling is disabled: {scroll_style}"
+    assert scroll_style["hidden"], f"chat scrollbar is still visible: {scroll_style}"
+    eval_js(
+        "(() => { const e=document.getElementById('chatMsgs'); window.__scrollSmokeHTML=e.innerHTML;"
+        "for(let i=0;i<30;i++){const m=document.createElement('div');m.className='msg msg-echo';"
+        "m.textContent='wheel scroll test '+i;e.appendChild(m);}e.scrollTop=0;return true; })()"
+    )
+    scroll_x, scroll_y = element_center("chatMsgs")
+    set_cursor_to_view_css(scroll_x, scroll_y)
+    wait_until(lambda: window._click_through is False, "chat scroll area to accept mouse wheel")
+    send_mouse_wheel(-120)
+    wait_until(
+        lambda: js_bool("document.getElementById('chatMsgs').scrollTop > 0"),
+        "mouse wheel scrolls chat messages with hidden scrollbar",
+    )
+    eval_js(
+        "(() => { const e=document.getElementById('chatMsgs');e.innerHTML=window.__scrollSmokeHTML;"
+        "delete window.__scrollSmokeHTML;return true; })()"
     )
 
     # Exercise both cursor routes: Qt WebChannel and the direct no-channel fallback.

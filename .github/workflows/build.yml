@@ -28,7 +28,10 @@ jobs:
       - name: Static check (undefined names, syntax)
         run: |
           pip install pyflakes
-          python -m pyflakes main.py tests/windows_input_smoke.py
+          python -m pyflakes main.py tests/test_config.py tests/windows_input_smoke.py
+
+      - name: API key configuration tests
+        run: python -m unittest discover -s tests -p "test_*.py"
 
       - name: Windows GUI and input smoke test
         run: python tests/windows_input_smoke.py
