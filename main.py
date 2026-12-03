@@ -286,6 +286,10 @@ class EchoBridge(QObject):
     def setHitRects(self, rects_json: str):
         self.window.set_hit_rects(rects_json)
 
+    @Slot()
+    def uiReady(self):
+        self.window.mark_bridge_ready()
+
     @Slot(bool)
     def setClickThrough(self, transparent: bool):
         self.window.set_click_through(transparent)
@@ -364,15 +368,26 @@ class EchoOverlayWindow(QMainWindow):
         self._click_through = None
         self._click_through_error = None
         self._last_cursor = None
+        self._bridge_ready = False
+        self._page_loaded = False
+        self._page_load_tick = 0
+        self._hit_query_pending = False
+        self._hit_payload_received = False
+        self._input_fail_safe = False
+        self._input_failsafe_logged = False
+        self._tick_count = 0
 
         self.setGeometry(QGuiApplication.primaryScreen().geometry())
 
         self.view = QWebEngineView(self)
         self.setCentralWidget(self.view)
+        self.view.setMouseTracking(True)
+        self.view.loadFinished.connect(self._on_page_loaded)
         self.view.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         self.view.setStyleSheet("background: transparent;")
         self.view.page().setBackgroundColor(QColor(0, 0, 0, 0))
+        self.view.page().windowCloseRequested.connect(self.quit_app)
         self.view.settings().setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, True)
 
         self.bridge = EchoBridge(self)
@@ -391,7 +406,7 @@ class EchoOverlayWindow(QMainWindow):
         self.timer.start()
 
     # -- click-through -------------------------------------------------------
-    def set_hit_rects(self, rects_json: str):
+    def set_hit_rects(self, rects_json: str) -> bool:
         try:
             payload = json.loads(rects_json)
             if isinstance(payload, dict):
@@ -403,7 +418,9 @@ class EchoOverlayWindow(QMainWindow):
                 viewport_height = float(self.view.height())
                 rect_data = payload
             if viewport_width <= 0 or viewport_height <= 0:
-                return
+                self._hit_viewport = (0.0, 0.0)
+                self.hit_rects = []
+                return False
 
             rects = []
             for l, t, r, b in rect_data:
@@ -419,13 +436,52 @@ class EchoOverlayWindow(QMainWindow):
             self._hit_viewport = (viewport_width, viewport_height)
             self.hit_rects = rects
             self._hit_rect_error = None
+            return True
         except Exception as exc:
             error = str(exc)
             if error != self._hit_rect_error:
                 append_log(f"Tıklama alanları güncellenemedi: {error}")
                 self._hit_rect_error = error
+            return False
+
+    def _on_page_loaded(self, ok: bool):
+        self._page_loaded = bool(ok)
+        self._page_load_tick = self._tick_count
+        append_log(f"Arayüz sayfası yüklendi: {'evet' if ok else 'hayır'}")
+        if not ok:
+            self._input_fail_safe = True
+            self.set_click_through(False)
+
+    def mark_bridge_ready(self):
+        if not self._bridge_ready:
+            append_log("WebChannel bağlantısı kuruldu.")
+        self._bridge_ready = True
+
+    def _request_hit_rects(self):
+        if not self._page_loaded or self._hit_query_pending:
+            return
+        self._hit_query_pending = True
+        self.view.page().runJavaScript(
+            "typeof window.echoGetHitRects === 'function' ? window.echoGetHitRects() : null",
+            self._on_hit_rects,
+        )
+
+    def _on_hit_rects(self, payload):
+        self._hit_query_pending = False
+        if isinstance(payload, str) and payload:
+            if self.set_hit_rects(payload):
+                self._input_fail_safe = False
+                if not self._hit_payload_received:
+                    append_log("WebEngine hitbox sorgusu yanıt verdi.")
+                    self._hit_payload_received = True
+        elif not self._hit_payload_received:
+            append_log("WebEngine hitbox sorgusu henüz yanıt vermedi.")
 
     def _tick(self):
+        self._tick_count += 1
+        if self._tick_count % 5 == 0:
+            self._request_hit_rects()
+
         # Hit rectangles are CSS pixels; normalize Qt's widget-local cursor
         # coordinates to the exact viewport reported by the WebView. Windows
         # display scaling can make these dimensions differ.
@@ -438,13 +494,27 @@ class EchoOverlayWindow(QMainWindow):
         key = (css_x, css_y)
         if key != self._last_cursor:
             self._last_cursor = key
-            self.bridge.cursorMoved.emit(css_x, css_y)
+            if self._bridge_ready:
+                self.bridge.cursorMoved.emit(css_x, css_y)
+            elif self._page_loaded:
+                self.view.page().runJavaScript(
+                    f"if (window.echoSetCursor) window.echoSetCursor({css_x}, {css_y});"
+                )
 
         inside = any(rect.contains(css_x, css_y) for rect in self.hit_rects)
         # Etkileşim sırasında (ör. yazı seçerken) fare dışarı kayarsa pencere tıklanabilir kalsın
         if not inside and not self._click_through and QGuiApplication.mouseButtons() != Qt.MouseButton.NoButton:
             inside = True
-        self.set_click_through(not inside)
+        if (
+            self._page_loaded
+            and not self._hit_payload_received
+            and self._tick_count - self._page_load_tick > 125
+        ):
+            self._input_fail_safe = True
+            if not self._input_failsafe_logged:
+                append_log("Hitbox verisi gelmedi; tıklama kilidini önlemek için pencere etkileşimli bırakıldı.")
+                self._input_failsafe_logged = True
+        self.set_click_through(not inside and not self._input_fail_safe)
 
     def set_click_through(self, enable: bool):
         if sys.platform != "win32" or enable == self._click_through:
@@ -486,6 +556,10 @@ class EchoOverlayWindow(QMainWindow):
                 raise RuntimeError("Windows did not apply the requested click-through style")
             self._click_through = enable
             self._click_through_error = None
+            append_log(
+                f"Click-through {'açık' if enable else 'kapalı'}; "
+                f"hitbox sayısı={len(self.hit_rects)}"
+            )
         except Exception as exc:
             # Leave the cached state unchanged so the next timer tick can retry.
             error = str(exc)

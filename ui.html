@@ -375,6 +375,7 @@
       let pointer = { x: window.innerWidth * 0.5, y: window.innerHeight * 0.5 };
       let timers = [], pendingCmd = "";
       let bridge = null;
+      let startupStarted = false;
 
       const edgePulse = document.getElementById("edgePulse");
       const sideFlare = document.getElementById("sideFlare");
@@ -458,6 +459,12 @@
         }, 2500));
       }
 
+      function startStartupSequence(isNewPc = true) {
+        if (startupStarted) return;
+        startupStarted = true;
+        playUsbSequence(isNewPc);
+      }
+
       function rot3(v, pitch, yaw, roll) {
         let [x, y, z] = v;
         const cy = Math.cos(yaw), sy = Math.sin(yaw);
@@ -499,7 +506,7 @@
         chatPanel.classList.add("open");
         chatInput.focus();
       });
-      const quitEcho = () => { if (bridge) bridge.quitApp(); else window.close(); };
+      const quitEcho = () => window.close();
       document.getElementById("btnQuit").addEventListener("click", quitEcho);
       document.getElementById("btnQuitBar").addEventListener("click", quitEcho);
       document.getElementById("btnReplayUsb").addEventListener("click", () => playUsbSequence(false));
@@ -550,10 +557,10 @@
 
       window.addEventListener("pointermove", (e) => { pointer.x = e.clientX; pointer.y = e.clientY; });
 
-      // Python tarafı bu dikdörtgenlerin dışında pencereyi click-through yapar
-      let lastRects = "";
-      function reportHitRects() {
-        if (!bridge) return;
+      // Python doğrudan bu fonksiyonları çağırır; kritik fare yolu WebChannel'a bağlı değildir.
+      window.echoSetCursor = (x, y) => { pointer.x = x; pointer.y = y; };
+      window.echoGetPointer = () => JSON.stringify(pointer);
+      window.echoGetHitRects = () => {
         const rects = [];
         const add = (el) => {
           const r = el.getBoundingClientRect();
@@ -564,12 +571,12 @@
         if (parseFloat(echoDock.style.opacity || "0") > 0.05) {
           add(stageWrap);
           if (chatPanel.classList.contains("open")) add(chatPanel);
+          if (cfgBox.classList.contains("open")) add(cfgBox);
+          if (cmdBox.classList.contains("open")) add(cmdBox);
         }
         if (miniBar.classList.contains("show")) add(miniBar);
-        const json = JSON.stringify({ width: window.innerWidth, height: window.innerHeight, rects });
-        if (json !== lastRects) { lastRects = json; bridge.setHitRects(json); }
-      }
-      setInterval(reportHitRects, 80);
+        return JSON.stringify({ width: window.innerWidth, height: window.innerHeight, rects });
+      };
 
       let last = performance.now(), elapsed = 0;
       function loop(now) {
@@ -623,10 +630,12 @@
 
       window.addEventListener("DOMContentLoaded", () => {
         requestAnimationFrame(loop);
+        const startupFallback = setTimeout(() => startStartupSequence(true), 1200);
         if (window.qt && window.qt.webChannelTransport && typeof QWebChannel !== "undefined") {
           new QWebChannel(window.qt.webChannelTransport, (ch) => {
             bridge = ch.objects.echoBridge;
             bridge.cursorMoved.connect((x, y) => { pointer.x = x; pointer.y = y; });
+            bridge.uiReady();
             bridge.aiResponse.connect((raw) => {
               try {
                 const obj = JSON.parse(raw);
@@ -659,11 +668,12 @@
                 if (info.apiKey) apiKeyInput.value = info.apiKey;
                 if (info.model) modelInput.value = info.model;
               } catch {}
-              playUsbSequence(isNew);
+              clearTimeout(startupFallback);
+              startStartupSequence(isNew);
             });
           });
         } else {
-          playUsbSequence(true);
+          startStartupSequence(true);
         }
       });
     })();

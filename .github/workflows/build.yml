@@ -28,7 +28,10 @@ jobs:
       - name: Static check (undefined names, syntax)
         run: |
           pip install pyflakes
-          python -m pyflakes main.py
+          python -m pyflakes main.py tests/windows_input_smoke.py
+
+      - name: Windows GUI and input smoke test
+        run: python tests/windows_input_smoke.py
 
       - name: Build Echo.exe with PyInstaller
         run: |
