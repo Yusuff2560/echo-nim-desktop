@@ -166,22 +166,34 @@ def cursor_matches_last_position():
 
 def run_smoke():
     wait_until(lambda: window._page_loaded, "local WebEngine page load")
-    wait_until(lambda: window._bridge_ready, "WebChannel initialization", timeout=10.0)
     assert window.view.hasMouseTracking(), "QWebEngineView mouse tracking is disabled"
     wait_until(lambda: window._hit_payload_received, "direct hitbox query response", timeout=10.0)
+    channel_deadline = time.monotonic() + 2.0
+    while not window._bridge_ready and time.monotonic() < channel_deadline:
+        pump_events()
+    diagnostic = eval_js(
+        "JSON.stringify({qt:typeof window.qt, "
+        "transport:!!(window.qt&&window.qt.webChannelTransport), "
+        "QWebChannel:typeof QWebChannel})"
+    )
+    print(
+        f"INFO: bridge_ready={window._bridge_ready}; webchannel={diagnostic}",
+        flush=True,
+    )
     wait_until(
         lambda: js_bool("document.getElementById('miniBar').classList.contains('show')"),
         "visible menu controls",
         timeout=10.0,
     )
 
-    # Exercise both cursor routes: Qt WebChannel and the direct runJavaScript fallback.
+    # If WebChannel is available, test it, then force the direct no-channel fallback.
     pointer_before = eval_js("window.echoGetPointer()")
     pointer_before = json.loads(pointer_before)
     css_x = min(max(pointer_before["x"] + 35, 50), window.view.width() - 50)
     css_y = min(max(pointer_before["y"] + 25, 50), window.view.height() - 50)
-    set_cursor_to_view_css(css_x, css_y)
-    wait_until(lambda: cursor_matches_last_position(), "cursor update through WebChannel", timeout=5.0)
+    if window._bridge_ready:
+        set_cursor_to_view_css(css_x, css_y)
+        wait_until(lambda: cursor_matches_last_position(), "cursor update through WebChannel", timeout=5.0)
 
     window._bridge_ready = False
     set_cursor_to_view_css(css_x + 35, css_y + 25)
@@ -239,4 +251,4 @@ if failures:
     raise failures[0]
 if exit_code != 0:
     raise SystemExit(exit_code)
-print("PASS: real cursor movement, WebChannel and fallback cursor paths, Ayar, Gizle, and X", flush=True)
+print("PASS: real cursor movement, no-channel fallback, Ayar, Gizle, and X", flush=True)

@@ -635,7 +635,6 @@
           new QWebChannel(window.qt.webChannelTransport, (ch) => {
             bridge = ch.objects.echoBridge;
             bridge.cursorMoved.connect((x, y) => { pointer.x = x; pointer.y = y; });
-            bridge.uiReady();
             bridge.aiResponse.connect((raw) => {
               try {
                 const obj = JSON.parse(raw);

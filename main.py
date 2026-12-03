@@ -255,6 +255,7 @@ class EchoBridge(QObject):
 
     @Slot(result=str)
     def getInitInfo(self) -> str:
+        self.window.mark_bridge_ready()
         is_new_pc = not LOG_FILE.exists()
         if is_new_pc:
             append_log("Echo ilk kurulum: Yeni PC algılandı.")
@@ -285,10 +286,6 @@ class EchoBridge(QObject):
     @Slot(str)
     def setHitRects(self, rects_json: str):
         self.window.set_hit_rects(rects_json)
-
-    @Slot()
-    def uiReady(self):
-        self.window.mark_bridge_ready()
 
     @Slot(bool)
     def setClickThrough(self, transparent: bool):
