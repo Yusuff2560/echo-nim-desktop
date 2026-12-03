@@ -566,7 +566,7 @@
           if (chatPanel.classList.contains("open")) add(chatPanel);
         }
         if (miniBar.classList.contains("show")) add(miniBar);
-        const json = JSON.stringify(rects);
+        const json = JSON.stringify({ width: window.innerWidth, height: window.innerHeight, rects });
         if (json !== lastRects) { lastRects = json; bridge.setHitRects(json); }
       }
       setInterval(reportHitRects, 80);

@@ -359,6 +359,8 @@ class EchoOverlayWindow(QMainWindow):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
 
         self.hit_rects = []
+        self._hit_viewport = (0.0, 0.0)
+        self._hit_rect_error = None
         self._click_through = None
         self._click_through_error = None
         self._last_cursor = None
@@ -391,24 +393,54 @@ class EchoOverlayWindow(QMainWindow):
     # -- click-through -------------------------------------------------------
     def set_hit_rects(self, rects_json: str):
         try:
+            payload = json.loads(rects_json)
+            if isinstance(payload, dict):
+                viewport_width = float(payload.get("width") or 0)
+                viewport_height = float(payload.get("height") or 0)
+                rect_data = payload.get("rects") or []
+            else:  # Backward compatibility with an older UI payload.
+                viewport_width = float(self.view.width())
+                viewport_height = float(self.view.height())
+                rect_data = payload
+            if viewport_width <= 0 or viewport_height <= 0:
+                return
+
             rects = []
-            for l, t, r, b in json.loads(rects_json):
-                rects.append(QRect(int(l) - HIT_PADDING, int(t) - HIT_PADDING,
-                                   int(r - l) + 2 * HIT_PADDING, int(b - t) + 2 * HIT_PADDING))
+            for l, t, r, b in rect_data:
+                l, t, r, b = map(float, (l, t, r, b))
+                if r <= l or b <= t:
+                    continue
+                rects.append(QRect(
+                    int(l) - HIT_PADDING,
+                    int(t) - HIT_PADDING,
+                    int(round(r - l)) + 2 * HIT_PADDING,
+                    int(round(b - t)) + 2 * HIT_PADDING,
+                ))
+            self._hit_viewport = (viewport_width, viewport_height)
             self.hit_rects = rects
-        except Exception:
-            pass
+            self._hit_rect_error = None
+        except Exception as exc:
+            error = str(exc)
+            if error != self._hit_rect_error:
+                append_log(f"Tıklama alanları güncellenemedi: {error}")
+                self._hit_rect_error = error
 
     def _tick(self):
-        # Hit rectangles come from the WebView's CSS viewport, so convert the
-        # global cursor position into that widget's coordinates (not the window's).
+        # Hit rectangles are CSS pixels; normalize Qt's widget-local cursor
+        # coordinates to the exact viewport reported by the WebView. Windows
+        # display scaling can make these dimensions differ.
         local = self.view.mapFromGlobal(QCursor.pos())
-        key = (local.x(), local.y())
+        viewport_width, viewport_height = self._hit_viewport
+        widget_width = max(1, self.view.width())
+        widget_height = max(1, self.view.height())
+        css_x = round(local.x() * viewport_width / widget_width) if viewport_width else local.x()
+        css_y = round(local.y() * viewport_height / widget_height) if viewport_height else local.y()
+        key = (css_x, css_y)
         if key != self._last_cursor:
             self._last_cursor = key
-            self.bridge.cursorMoved.emit(local.x(), local.y())
+            self.bridge.cursorMoved.emit(css_x, css_y)
 
-        inside = any(rect.contains(local) for rect in self.hit_rects)
+        inside = any(rect.contains(css_x, css_y) for rect in self.hit_rects)
         # Etkileşim sırasında (ör. yazı seçerken) fare dışarı kayarsa pencere tıklanabilir kalsın
         if not inside and not self._click_through and QGuiApplication.mouseButtons() != Qt.MouseButton.NoButton:
             inside = True
