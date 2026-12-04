@@ -204,17 +204,18 @@
     }
     #grokSvg { width: 100%; height: 100%; overflow: visible; }
 
-    /* Yenilenmiş minimalist Obsidian-Glass sohbet paneli */
+    /* Yenilenmiş genişletilebilir Obsidian-Glass sohbet paneli */
     .chat-panel {
-      width: 348px;
+      width: 404px;
+      max-height: 82vh;
       background: var(--bg-glass);
       backdrop-filter: blur(26px) saturate(140%);
       border: 1px solid var(--border-hair);
       border-radius: 16px;
-      padding: 12px;
+      padding: 13px;
       box-shadow:
-        0 24px 56px rgba(0, 0, 0, 0.62),
-        0 0 0 1px rgba(56, 189, 248, 0.08),
+        0 24px 56px rgba(0, 0, 0, 0.65),
+        0 0 0 1px rgba(56, 189, 248, 0.09),
         inset 0 1px 0 rgba(255, 255, 255, 0.08);
       display: flex;
       flex-direction: column;
@@ -222,9 +223,10 @@
       transform: translateX(18px) scale(0.95);
       opacity: 0;
       pointer-events: none;
-      transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+      transition: width 0.22s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
     }
     .chat-panel.open { transform: translateX(0) scale(1); opacity: 1; pointer-events: auto; }
+    .chat-panel.expanded { width: 492px; }
 
     .panel-head {
       display: flex;
@@ -232,6 +234,7 @@
       align-items: center;
       padding-bottom: 8px;
       border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+      flex-shrink: 0;
     }
     .brand-group { display: flex; align-items: center; gap: 8px; }
     .status-dot {
@@ -243,7 +246,7 @@
       transition: background 0.25s ease, box-shadow 0.25s ease;
     }
     .brand-name {
-      font-size: 11px;
+      font-size: 11.5px;
       font-weight: 700;
       letter-spacing: 0.12em;
       color: #f8fafc;
@@ -251,55 +254,94 @@
     .tag {
       font-family: Consolas, "Cascadia Mono", monospace;
       font-size: 9.5px;
-      letter-spacing: 0.06em;
+      letter-spacing: 0.05em;
       padding: 2px 7px;
       border-radius: 6px;
       background: rgba(255, 255, 255, 0.06);
       border: 1px solid rgba(255, 255, 255, 0.08);
       color: #cbd5e1;
     }
-
-    .chat-msgs {
-      max-height: 210px;
-      min-height: 54px;
-      overflow-y: auto;
-      scrollbar-width: none;
-      -ms-overflow-style: none;
-      display: flex;
-      flex-direction: column;
-      gap: 7px;
-      padding-right: 2px;
-    }
-    .chat-msgs::-webkit-scrollbar { display: none; width: 0; }
-
-    .msg {
-      font-size: 12.5px;
-      line-height: 1.48;
-      padding: 8px 11px;
-      border-radius: 10px;
-      user-select: text;
-      word-break: break-word;
-    }
-    .msg-echo {
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid rgba(255, 255, 255, 0.06);
-      border-left: 2px solid var(--accent);
-      color: #e2e8f0;
-      align-self: stretch;
-    }
-    .msg-user {
-      background: rgba(14, 165, 233, 0.16);
-      border: 1px solid rgba(56, 189, 248, 0.28);
-      color: #f0f9ff;
-      align-self: flex-end;
-      max-width: 86%;
-    }
-    .msg-thinking {
+    .telemetry-strip {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 7px 10px;
+      padding: 5px 9px;
+      border-radius: 8px;
+      background: rgba(2, 6, 15, 0.58);
+      border: 1px solid rgba(148, 163, 184, 0.11);
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 10px;
+      color: #94a3b8;
+      flex-shrink: 0;
+    }
+    .telemetry-strip b { color: #e0f2fe; font-weight: 600; }
+
+    .chat-msgs {
+      max-height: 330px;
+      min-height: 92px;
+      overflow-y: auto;
+      overflow-x: hidden;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(56, 189, 248, 0.28) transparent;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding-right: 4px;
+      scroll-behavior: smooth;
+    }
+    .chat-panel.expanded .chat-msgs { max-height: 490px; }
+    .chat-msgs::-webkit-scrollbar { width: 4px; }
+    .chat-msgs::-webkit-scrollbar-track { background: transparent; }
+    .chat-msgs::-webkit-scrollbar-thumb { background: rgba(56, 189, 248, 0.28); border-radius: 4px; }
+
+    /* KRİTİK: flex-shrink: 0 ile çok mesaj geldiğinde kutular ASLA ezilmez */
+    .msg {
+      flex-shrink: 0;
+      font-size: 13px;
+      line-height: 1.52;
+      padding: 9px 12px;
+      border-radius: 10px;
+      user-select: text;
+      word-break: break-word;
+      white-space: pre-wrap;
+    }
+    .msg-echo {
+      background: rgba(255, 255, 255, 0.042);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+      border-left: 2.5px solid var(--accent);
+      color: #e2e8f0;
+      align-self: stretch;
+    }
+    .msg-user {
+      background: rgba(14, 165, 233, 0.18);
+      border: 1px solid rgba(56, 189, 248, 0.32);
+      color: #f0f9ff;
+      align-self: flex-end;
+      max-width: 86%;
+    }
+    .msg-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 6px;
+    }
+    .act-badge {
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: rgba(56, 189, 248, 0.13);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      color: #bae6fd;
+    }
+    .msg-thinking {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 11px;
       border-radius: 10px;
       background: rgba(56, 189, 248, 0.09);
       border: 1px solid rgba(56, 189, 248, 0.26);
@@ -388,17 +430,43 @@
     }
     .chat-input::placeholder { color: #64748b; }
 
-    .cfg-box {
+    .cfg-box, .mod-box {
       display: none;
       flex-direction: column;
-      gap: 6px;
-      padding: 9px;
-      background: rgba(2, 6, 15, 0.78);
+      gap: 7px;
+      padding: 10px;
+      background: rgba(2, 6, 15, 0.82);
       border-radius: 12px;
       border: 1px solid rgba(148, 163, 184, 0.16);
+      flex-shrink: 0;
     }
-    .cfg-box.open { display: flex; }
-    .cfg-box label { font-size: 10.5px; color: var(--text-dim); }
+    .cfg-box.open, .mod-box.open { display: flex; }
+    .cfg-box label, .mod-title { font-size: 10.5px; color: var(--text-dim); font-weight: 600; }
+    .quick-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 5px;
+    }
+    .skill-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      max-height: 68px;
+      overflow-y: auto;
+    }
+    .skill-chip {
+      font-size: 10px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.11);
+      border: 1px solid rgba(56, 189, 248, 0.24);
+      color: #bae6fd;
+    }
+    .skill-chip.custom {
+      background: rgba(52, 211, 153, 0.14);
+      border-color: rgba(52, 211, 153, 0.34);
+      color: #a7f3d0;
+    }
     .cfg-field {
       width: 100%;
       background: rgba(15, 23, 42, 0.72);
@@ -467,14 +535,38 @@
       <div class="panel-head">
         <div class="brand-group">
           <span id="statusDot" class="status-dot"></span>
-          <strong class="brand-name">ECHO</strong>
+          <strong class="brand-name">ECHO C#</strong>
           <span id="stateTag" class="tag">IDLE</span>
         </div>
         <div class="row-flex">
+          <button id="btnMod" type="button" class="btn-mini" title="Modüller ve Skiller">Modül</button>
           <button id="btnCfg" type="button" class="btn-mini">Ayar</button>
+          <button id="btnClear" type="button" class="btn-mini" title="Sohbeti temizle">Sil</button>
+          <button id="btnExpand" type="button" class="btn-mini" title="Paneli genişlet/daralt">⤢</button>
           <button id="btnHide" type="button" class="btn-mini">Gizle</button>
           <button id="btnQuit" type="button" class="btn-mini" title="Echo'dan çık">✕</button>
         </div>
+      </div>
+
+      <div id="telemetryStrip" class="telemetry-strip">
+        <span>CPU <b id="telCpu">--%</b></span>
+        <span>RAM <b id="telRam">-- GB</b></span>
+        <span>C: <b id="telDisk">-- GB</b> boş</span>
+        <span>Kısayol: <b>Ctrl+Shift+Space</b></span>
+      </div>
+
+      <div id="modBox" class="mod-box">
+        <div class="mod-title">Hızlı Sistem Modülleri</div>
+        <div class="quick-grid">
+          <button type="button" class="btn-mini qmod-btn" data-mod="sys_report">📊 Sistem Raporu</button>
+          <button type="button" class="btn-mini qmod-btn" data-mod="screenshot">📸 Ekran Görüntüsü</button>
+          <button type="button" class="btn-mini qmod-btn" data-mod="clean_temp">🧹 Temp Temizle</button>
+          <button type="button" class="btn-mini qmod-btn" data-mod="open_skills">🧩 Özel Skill Klasörü</button>
+          <button type="button" class="btn-mini qmod-btn" data-mod="mute_toggle">🔇 Ses Aç/Kapat</button>
+          <button type="button" class="btn-mini qmod-btn" data-mod="play_pause">⏯ Medya Oynat/Dur</button>
+        </div>
+        <div class="mod-title">Yüklü Skiller</div>
+        <div id="skillList" class="skill-chips"></div>
       </div>
 
       <div id="cfgBox" class="cfg-box">
@@ -687,6 +779,11 @@
       const statusDot = document.getElementById("statusDot");
       const miniBar = document.getElementById("miniBar");
       const cfgBox = document.getElementById("cfgBox");
+      const modBox = document.getElementById("modBox");
+      const skillList = document.getElementById("skillList");
+      const telCpu = document.getElementById("telCpu");
+      const telRam = document.getElementById("telRam");
+      const telDisk = document.getElementById("telDisk");
       const apiKeyInput = document.getElementById("apiKeyInput");
       const modelInput = document.getElementById("modelInput");
       const chkScreen = document.getElementById("chkScreen");
@@ -707,10 +804,40 @@
         drowsy: "#818cf8"
       };
 
-      function addMsg(who, txt) {
+      function updateTelemetry(m) {
+        if (!m) return;
+        if (typeof m.cpu === "number") telCpu.textContent = `${m.cpu}%`;
+        if (typeof m.ramUsed === "number") telRam.textContent = `${m.ramUsed}/${m.ramTotal} GB`;
+        if (typeof m.diskFree === "number") telDisk.textContent = `${m.diskFree} GB`;
+      }
+
+      function renderSkills(skills) {
+        if (!Array.isArray(skills)) return;
+        skillList.innerHTML = "";
+        for (const sk of skills) {
+          const spEl = document.createElement("span");
+          spEl.className = "skill-chip" + (sk.custom ? " custom" : "");
+          spEl.textContent = sk.title;
+          spEl.title = sk.summary || "";
+          skillList.appendChild(spEl);
+        }
+      }
+
+      function addMsg(who, txt, badges) {
         const d = document.createElement("div");
         d.className = `msg ${who === "user" ? "msg-user" : "msg-echo"}`;
         d.textContent = txt;
+        if (Array.isArray(badges) && badges.length > 0) {
+          const row = document.createElement("div");
+          row.className = "msg-badges";
+          for (const b of badges) {
+            const chip = document.createElement("span");
+            chip.className = "act-badge";
+            chip.textContent = b;
+            row.appendChild(chip);
+          }
+          d.appendChild(row);
+        }
         chatMsgs.appendChild(d);
         chatMsgs.scrollTop = chatMsgs.scrollHeight;
         return d;
@@ -856,17 +983,44 @@
         return pts.map((pt, idx) => `${idx === 0 ? "M" : "L"} ${f2(pt.x)} ${f2(pt.y)}`).join(" ") + " Z";
       }
 
-      document.getElementById("btnCfg").addEventListener("click", () => cfgBox.classList.toggle("open"));
+      document.getElementById("btnCfg").addEventListener("click", () => {
+        modBox.classList.remove("open");
+        cfgBox.classList.toggle("open");
+      });
+      document.getElementById("btnMod").addEventListener("click", () => {
+        cfgBox.classList.remove("open");
+        modBox.classList.toggle("open");
+      });
+      document.getElementById("btnExpand").addEventListener("click", () => {
+        chatPanel.classList.toggle("expanded");
+        chatMsgs.scrollTop = chatMsgs.scrollHeight;
+      });
+      document.getElementById("btnClear").addEventListener("click", () => {
+        clearThinking();
+        chatMsgs.innerHTML = "";
+        bridge?.clearHistory?.();
+        addMsg("echo", "Sohbet geçmişi temizlendi.");
+      });
+      for (const b of document.querySelectorAll(".qmod-btn")) {
+        b.addEventListener("click", () => {
+          const id = b.getAttribute("data-mod");
+          if (id && bridge?.quickModule) bridge.quickModule(id);
+        });
+      }
       document.getElementById("btnHide").addEventListener("click", () => {
         chatPanel.classList.remove("open");
         cfgBox.classList.remove("open");
+        modBox.classList.remove("open");
       });
       document.getElementById("btnOpenChat").addEventListener("click", () => {
         bridge?.focusWindow();
         chatPanel.classList.add("open");
         chatInput.focus();
       });
-      const quitEcho = () => window.close();
+      const quitEcho = () => {
+        if (bridge?.quitApp) bridge.quitApp();
+        else window.close();
+      };
       document.getElementById("btnQuit").addEventListener("click", quitEcho);
       document.getElementById("btnQuitBar").addEventListener("click", quitEcho);
       document.getElementById("btnReplayUsb").addEventListener("click", () => playUsbSequence(false));
@@ -932,6 +1086,7 @@
           add(stageWrap);
           if (chatPanel.classList.contains("open")) add(chatPanel);
           if (cfgBox.classList.contains("open")) add(cfgBox);
+          if (modBox.classList.contains("open")) add(modBox);
           if (cmdBox.classList.contains("open")) add(cmdBox);
         }
         if (miniBar.classList.contains("show")) add(miniBar);
@@ -988,71 +1143,98 @@
         requestAnimationFrame(loop);
       }
 
+      function handleIncomingResponse(obj) {
+        clearThinking();
+        controlAura.classList.remove("active");
+        updateAiCursor({ active: false });
+        if (obj.reply) addMsg("echo", obj.reply, obj.badges);
+        else if (!obj.cmd) addMsg("echo", "Tamamlandı.", obj.badges);
+        if (obj.shape && SHAPES[obj.shape]) setShape(obj.shape);
+        if (obj.cmd) {
+          pendingCmd = obj.cmd;
+          cmdText.textContent = obj.cmd;
+          cmdBox.classList.add("open");
+          setState("alerting");
+        } else {
+          setState(STATE_CFG[obj.state] ? obj.state : "idle");
+        }
+      }
+
       window.addEventListener("DOMContentLoaded", () => {
         requestAnimationFrame(loop);
         const startupFallback = setTimeout(() => startStartupSequence(true), 600);
-        if (window.qt && window.qt.webChannelTransport && typeof QWebChannel !== "undefined") {
-          new QWebChannel(window.qt.webChannelTransport, (ch) => {
-            bridge = ch.objects.echoBridge;
-            bridge.cursorMoved.connect((x, y) => { pointer.x = x; pointer.y = y; });
-            bridge.agentStep.connect((label) => {
-              showThinking(label || "İşleniyor...");
-            });
-            bridge.aiCursor.connect((raw) => {
-              try { updateAiCursor(JSON.parse(raw)); } catch {}
-            });
-            bridge.agentAura.connect((active) => {
-              controlAura.classList.toggle("active", !!active);
-              if (active) setState("working");
-            });
-            bridge.configResult.connect((message) => {
-              addMsg("echo", message);
-              if (message === "NIM ayarları kaydedildi.") cfgBox.classList.remove("open");
-            });
-            bridge.aiResponse.connect((raw) => {
-              clearThinking();
-              controlAura.classList.remove("active");
-              updateAiCursor({ active: false });
-              try {
-                const obj = JSON.parse(raw);
-                if (obj.reply) addMsg("echo", obj.reply);
-                else if (!obj.cmd) addMsg("echo", "Yanıt boş döndü.");
-                if (obj.shape && SHAPES[obj.shape]) setShape(obj.shape);
-                if (obj.cmd) {
-                  pendingCmd = obj.cmd;
-                  cmdText.textContent = obj.cmd;
-                  cmdBox.classList.add("open");
-                  setState("alerting");
-                } else {
-                  setState(STATE_CFG[obj.state] ? obj.state : "idle");
-                }
-              } catch {
-                addMsg("echo", "Yanıt çözümlenemedi.");
-                setState("idle");
-              }
-            });
-            bridge.cmdResult.connect((raw) => {
-              try {
-                const res = JSON.parse(raw);
-                addMsg("echo", res.output || "Tamamlandı.");
-              } catch {}
-              setState("finished");
-            });
-            bridge.getInitInfo((infoRaw) => {
-              let isNew = true;
-              try {
-                const info = JSON.parse(infoRaw);
-                isNew = !!info.isNewPc;
-                if (info.apiKey) apiKeyInput.value = info.apiKey;
-                if (info.model) modelInput.value = info.model;
-              } catch {}
-              clearTimeout(startupFallback);
-              startStartupSequence(isNew);
-            });
+
+        // 1) C# WebView2 Native Bridge (birincil)
+        if (window.chrome && window.chrome.webview) {
+          const post = (msg) => window.chrome.webview.postMessage(msg);
+          bridge = {
+            focusWindow: () => post({ action: "focusWindow" }),
+            quitApp: () => post({ action: "quitApp" }),
+            saveConfig: (apiKey, model) => post({ action: "saveConfig", apiKey, model }),
+            askNim: (text, apiKey, model, includeScreen) => post({ action: "askNim", text, apiKey, model, includeScreen }),
+            runCommand: (cmd) => post({ action: "runCommand", cmd }),
+            abortAgent: () => post({ action: "abortAgent" }),
+            clearHistory: () => post({ action: "clearHistory" }),
+            quickModule: (id) => post({ action: "quickModule", id })
+          };
+
+          window.chrome.webview.addEventListener("message", (ev) => {
+            const msg = typeof ev.data === "string" ? JSON.parse(ev.data) : ev.data;
+            if (!msg || !msg.type) return;
+            switch (msg.type) {
+              case "initInfo":
+                if (msg.apiKey) apiKeyInput.value = msg.apiKey;
+                if (msg.model) modelInput.value = msg.model;
+                if (msg.skills) renderSkills(msg.skills);
+                if (msg.metrics) updateTelemetry(msg.metrics);
+                clearTimeout(startupFallback);
+                startStartupSequence(!!msg.isNewPc);
+                break;
+              case "cursorMoved":
+                pointer.x = msg.x;
+                pointer.y = msg.y;
+                break;
+              case "telemetry":
+                updateTelemetry(msg);
+                break;
+              case "agentStep":
+                showThinking(msg.label || "İşleniyor...");
+                break;
+              case "aiCursor":
+                updateAiCursor(msg);
+                break;
+              case "agentAura":
+                controlAura.classList.toggle("active", !!msg.active);
+                if (msg.active) setState("working");
+                break;
+              case "configResult":
+                addMsg("echo", msg.message || "");
+                if (msg.ok) cfgBox.classList.remove("open");
+                break;
+              case "aiResponse":
+                handleIncomingResponse(msg);
+                break;
+              case "cmdResult":
+                addMsg("echo", msg.output || "Tamamlandı.");
+                setState("finished");
+                break;
+              case "moduleMessage":
+                addMsg("echo", msg.text || "");
+                setState(STATE_CFG[msg.state] ? msg.state : "idle");
+                break;
+              case "openChat":
+                chatPanel.classList.add("open");
+                chatInput.focus();
+                break;
+            }
           });
-        } else {
-          startStartupSequence(true);
+
+          post({ action: "ready" });
+          return;
         }
+
+        // 2) Tarayıcı önizleme fallback
+        startStartupSequence(true);
       });
     })();
   </script>

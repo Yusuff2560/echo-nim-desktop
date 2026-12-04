@@ -15,33 +15,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
         with:
-          python-version: "3.11"
+          dotnet-version: "8.0.x"
 
-      - name: Install dependencies
+      - name: Run C# unit tests
+        run: dotnet test tests/Echo.Tests/Echo.Tests.csproj -c Release --nologo
+
+      - name: Publish native Windows x64 Echo
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          dotnet publish Echo.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:DebugType=none -o publish/Echo
 
-      - name: Static check (undefined names, syntax)
+      - name: Windows WebView2 GUI, scroll & click-through smoke test
         run: |
-          pip install pyflakes
-          python -m pyflakes main.py control.py skills.py tests/test_config.py tests/test_skills_and_control.py tests/windows_input_smoke.py
+          $p = Start-Process -FilePath ".\publish\Echo\Echo.exe" -ArgumentList "--smoke-test" -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
 
-      - name: API key configuration tests
-        run: python -m unittest discover -s tests -p "test_*.py"
-
-      - name: Windows GUI and input smoke test
-        run: python tests/windows_input_smoke.py
-
-      - name: Build Echo.exe with PyInstaller
-        run: |
-          pyinstaller --noconfirm --onedir --windowed --noupx --name Echo --add-data "ui.html;." main.py
-
-      - name: Upload Echo.exe artifact
+      - name: Upload Echo-Windows-x64 artifact
         uses: actions/upload-artifact@v4
         with:
           name: Echo-Windows-x64
-          path: dist/Echo/
+          path: publish/Echo/
+          compression-level: 9
