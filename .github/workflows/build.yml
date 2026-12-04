@@ -38,10 +38,10 @@ jobs:
 
       - name: Build Echo.exe with PyInstaller
         run: |
-          pyinstaller --noconfirm --onefile --windowed --name Echo --add-data "ui.html;." main.py
+          pyinstaller --noconfirm --onedir --windowed --noupx --name Echo --add-data "ui.html;." main.py
 
       - name: Upload Echo.exe artifact
         uses: actions/upload-artifact@v4
         with:
           name: Echo-Windows-x64
-          path: dist/Echo.exe
+          path: dist/Echo/

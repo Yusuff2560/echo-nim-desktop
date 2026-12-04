@@ -483,12 +483,12 @@
         void edgePulse.offsetWidth;
 
         edgePulse.classList.add("running");
-        timers.push(setTimeout(() => sideFlare.classList.add("running"), 2100));
+        timers.push(setTimeout(() => sideFlare.classList.add("running"), 900));
         timers.push(setTimeout(() => {
           sp.dockX.set(0); sp.dockOp.set(1);
           miniBar.classList.add("show");
           runDiscovery(isNewPc);
-        }, 2500));
+        }, 1100));
       }
 
       function startStartupSequence(isNewPc = true) {
@@ -662,7 +662,7 @@
 
       window.addEventListener("DOMContentLoaded", () => {
         requestAnimationFrame(loop);
-        const startupFallback = setTimeout(() => startStartupSequence(true), 1200);
+        const startupFallback = setTimeout(() => startStartupSequence(true), 600);
         if (window.qt && window.qt.webChannelTransport && typeof QWebChannel !== "undefined") {
           new QWebChannel(window.qt.webChannelTransport, (ch) => {
             bridge = ch.objects.echoBridge;
