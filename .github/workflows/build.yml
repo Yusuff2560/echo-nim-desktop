@@ -28,7 +28,7 @@ jobs:
       - name: Static check (undefined names, syntax)
         run: |
           pip install pyflakes
-          python -m pyflakes main.py tests/test_config.py tests/windows_input_smoke.py
+          python -m pyflakes main.py control.py skills.py tests/test_config.py tests/test_skills_and_control.py tests/windows_input_smoke.py
 
       - name: API key configuration tests
         run: python -m unittest discover -s tests -p "test_*.py"

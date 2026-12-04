@@ -1,23 +1,24 @@
-import base64
 import ctypes
-import io
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 import traceback
 from ctypes import wintypes
 from pathlib import Path
 
 import requests
-from PIL import ImageGrab
-from PySide6.QtCore import QFile, QIODevice, QObject, QRect, QThread, QTimer, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QFile, QIODevice, QObject, QPoint, QRect, QThread, QTimer, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QAction, QColor, QCursor, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEngineScript, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication, QMainWindow, QMenu, QSystemTrayIcon
+
+import control
+from skills import build_system_prompt
 
 NIM_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 DEFAULT_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
@@ -34,21 +35,14 @@ CRASH_FILE = ECHO_DIR / "crash.log"
 
 MAX_TOKENS = 4096
 HTTP_TIMEOUT = 45
+MAX_AGENT_STEPS = 6
 HIT_PADDING = 6
 VALID_STATES = {
     "idle", "greeting", "curious", "thinking", "working",
     "alerting", "finished", "blocked", "drowsy",
 }
 
-SYSTEM_PROMPT = """Sen Echo'sun: Windows PC'ye USB ile takılan, GrokBot yüzlü, zeki ve samimi bir masaüstü yapay zeka asistanısın.
-Sana kullanıcının mesajıyla birlikte masaüstünün anlık ekran görüntüsü de gelebilir.
-Kurallar:
-1. Kısa, doğal ve net Türkçe cevap ver (1-2 cümle).
-2. Yanıtına uygun yüz durumunu ("state") seç: idle, greeting, curious, thinking, working, alerting, finished, blocked, drowsy.
-3. Kullanıcı şeklini değiştirmeni isterse ("shape") seç: sphere, squircle, star, heart, cloud, hexagon (istemezse "").
-4. Sadece sistemde PowerShell komutu çalıştırmak gerçekten gerekiyorsa "cmd" alanına tek satır komut yaz (yoksa ""). Riskli komutlarda state'i mutlaka "alerting" yap.
-Sadece geçerli JSON döndür:
-{"reply": "...", "state": "idle", "shape": "", "cmd": ""}"""
+SYSTEM_PROMPT = build_system_prompt()
 
 
 # ----------------------------------------------------------------- helpers
@@ -79,17 +73,16 @@ def install_crash_logger():
     sys.excepthook = hook
 
 
-def capture_screen_base64() -> str:
-    img = ImageGrab.grab()
-    img.thumbnail((1280, 720))
-    buf = io.BytesIO()
-    img.convert("RGB").save(buf, format="JPEG", quality=72)
-    return base64.b64encode(buf.getvalue()).decode("ascii")
-
-
-def packet(reply: str, state: str = "idle", shape: str = "", cmd: str = "") -> str:
+def packet(reply: str, state: str = "idle", shape: str = "", cmd: str = "", actions=None) -> str:
     return json.dumps(
-        {"reply": reply, "state": state, "shape": shape, "cmd": cmd},
+        {
+            "reply": reply,
+            "state": state,
+            "shape": shape,
+            "cmd": cmd,
+            "actions": actions or [],
+            "continue": False,
+        },
         ensure_ascii=False,
     )
 
@@ -134,65 +127,258 @@ def parse_model_output(raw) -> dict:
     if obj is None:
         plain = re.sub(r"```(?:json)?", "", text).strip("` \n")
         if not plain:
-            return {"reply": "Model yanıtı üretemeden token sınırına ulaştı.", "state": "blocked", "shape": "", "cmd": ""}
-        return {"reply": plain[:600], "state": "idle", "shape": "", "cmd": ""}
+            return {
+                "reply": "Model yanıtı üretemeden token sınırına ulaştı.",
+                "state": "blocked",
+                "shape": "",
+                "cmd": "",
+                "actions": [],
+                "continue": False,
+            }
+        return {"reply": plain[:600], "state": "idle", "shape": "", "cmd": "", "actions": [], "continue": False}
 
     state = str(obj.get("state") or "idle").lower()
+    raw_actions = obj.get("actions")
+    actions = [a for a in raw_actions if isinstance(a, dict)] if isinstance(raw_actions, list) else []
     return {
         "reply": str(obj.get("reply") or "").strip(),
         "state": state if state in VALID_STATES else "idle",
         "shape": str(obj.get("shape") or "").strip().lower(),
         "cmd": str(obj.get("cmd") or "").strip(),
+        "actions": actions,
+        "continue": bool(obj.get("continue")),
     }
+
+
+def _describe_action(act: dict) -> str:
+    kind = str(act.get("type") or "").lower()
+    if kind == "click":
+        return f"Tıklanıyor ({act.get('x', 0)}, {act.get('y', 0)})"
+    if kind == "move":
+        return f"İmleç taşınıyor ({act.get('x', 0)}, {act.get('y', 0)})"
+    if kind == "drag":
+        return f"Sürükleniyor ({act.get('x1', 0)},{act.get('y1', 0)} → {act.get('x2', 0)},{act.get('y2', 0)})"
+    if kind == "scroll":
+        return "Sayfa kaydırılıyor"
+    if kind == "type":
+        preview = str(act.get("text") or "")[:24]
+        return f"Yazılıyor: {preview}"
+    if kind == "hotkey":
+        return f"Kısayol: {act.get('keys', '')}"
+    if kind == "open":
+        return f"Açılıyor: {str(act.get('target') or '')[:32]}"
+    if kind == "focus":
+        return f"Odaklanılıyor: {str(act.get('title') or '')[:28]}"
+    if kind == "wait":
+        return "Bekleniyor..."
+    return kind or "İşlem"
 
 
 # ----------------------------------------------------------------- workers
 class NimWorker(QThread):
     finished_reply = Signal(str)
+    step_update = Signal(str)
+    cursor_event = Signal(str)
+    aura_event = Signal(bool, str)
 
-    def __init__(self, api_key: str, model: str, history: list, include_screen: bool):
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        history: list,
+        include_screen: bool,
+        echo_hwnd: int = 0,
+        coord_mapper=None,
+    ):
         super().__init__()
         self.api_key = api_key
         self.model = model or DEFAULT_MODEL
         self.history = history
         self.include_screen = include_screen
+        self.echo_hwnd = int(echo_hwnd or 0)
+        self.coord_mapper = coord_mapper
+        self._last_shot = None
+        self._aborted = False
+
+    def abort(self):
+        self._aborted = True
+
+    def _emit_cursor(self, active: bool, sx: int = 0, sy: int = 0, click: bool = False, label: str = ""):
+        if not active:
+            self.cursor_event.emit(json.dumps({"active": False}))
+            return
+        if self.coord_mapper:
+            cx, cy = self.coord_mapper(sx, sy)
+        else:
+            cx, cy = sx, sy
+        self.cursor_event.emit(
+            json.dumps({"active": True, "x": cx, "y": cy, "click": click, "label": label}, ensure_ascii=False)
+        )
+
+    def _map_point(self, x, y):
+        if self._last_shot:
+            return control.to_screen(x, y, self._last_shot)
+        return int(round(float(x))), int(round(float(y)))
+
+    def _run_actions(self, actions: list) -> list:
+        results = []
+        if any(str(a.get("type") or "").lower() in {"click", "type", "hotkey", "scroll", "drag"} for a in actions):
+            if self.echo_hwnd:
+                control.focus_previous_window(self.echo_hwnd)
+                time.sleep(0.05)
+
+        for act in actions:
+            if self._aborted or control.escape_pressed():
+                results.append("İptal edildi (ESC)")
+                break
+            kind = str(act.get("type") or "").strip().lower()
+            desc = _describe_action(act)
+            self.step_update.emit(desc)
+            try:
+                if kind == "open":
+                    control.open_target(act.get("target", ""))
+                    time.sleep(0.35)
+                elif kind == "focus":
+                    control.focus_window_by_title(act.get("title", ""), exclude_hwnd=self.echo_hwnd)
+                    time.sleep(0.15)
+                elif kind == "move":
+                    sx, sy = self._map_point(act.get("x", 0), act.get("y", 0))
+                    self._emit_cursor(True, sx, sy, click=False, label="")
+                    control.move(sx, sy)
+                elif kind == "click":
+                    sx, sy = self._map_point(act.get("x", 0), act.get("y", 0))
+                    btn = str(act.get("button") or "left").lower()
+                    cnt = int(act.get("count") or 1)
+                    self._emit_cursor(True, sx, sy, click=True, label="")
+                    time.sleep(0.06)
+                    control.click(sx, sy, button=btn, count=cnt)
+                elif kind == "drag":
+                    sx1, sy1 = self._map_point(act.get("x1", 0), act.get("y1", 0))
+                    sx2, sy2 = self._map_point(act.get("x2", 0), act.get("y2", 0))
+                    self._emit_cursor(True, sx1, sy1, click=True, label="")
+                    control.drag(sx1, sy1, sx2, sy2)
+                    self._emit_cursor(True, sx2, sy2, click=False, label="")
+                elif kind == "scroll":
+                    sx, sy = self._map_point(act.get("x", 600), act.get("y", 400))
+                    self._emit_cursor(True, sx, sy, click=False, label="Kaydır")
+                    control.scroll(sx, sy, float(act.get("amount") or 3))
+                elif kind == "type":
+                    control.type_text(str(act.get("text") or ""))
+                elif kind == "hotkey":
+                    control.hotkey(str(act.get("keys") or ""))
+                elif kind == "wait":
+                    ms = min(max(int(act.get("ms") or 300), 50), 4000)
+                    time.sleep(ms / 1000.0)
+                else:
+                    results.append(f"Bilinmeyen eylem: {kind}")
+                    continue
+                results.append(f"OK: {desc}")
+                time.sleep(0.04)
+            except Exception as exc:
+                results.append(f"HATA ({desc}): {exc}")
+        return results
 
     def run(self):
+        loop_notes = []
+        last_reply = None
         try:
-            self.finished_reply.emit(self._ask())
+            for step in range(MAX_AGENT_STEPS):
+                if self._aborted or control.escape_pressed():
+                    last_reply = packet("İşlem durduruldu.", "idle")
+                    break
+
+                self.step_update.emit("Ekran analiz ediliyor..." if self.include_screen else "Düşünüyor...")
+                raw_json = self._ask(extra_notes=loop_notes)
+                parsed = json.loads(raw_json)
+                actions = parsed.get("actions") or []
+                if not actions:
+                    last_reply = raw_json
+                    break
+
+                self.aura_event.emit(True, "control")
+                results = self._run_actions(actions)
+                append_log(f"Aksiyonlar (adım {step + 1}): {'; '.join(results)}")
+
+                if self._aborted or control.escape_pressed():
+                    last_reply = packet("Kontrol kullanıcı tarafından durduruldu.", "idle")
+                    break
+
+                if parsed.get("continue") and step < MAX_AGENT_STEPS - 1:
+                    summary = "; ".join(results)
+                    loop_notes.append(
+                        f"Adım {step + 1} tamamlandı ({summary}). Güncel ekran görüntüsüne bakarak sıradaki adımı belirle veya bitir."
+                    )
+                    time.sleep(0.22)
+                    continue
+
+                if not parsed.get("reply"):
+                    parsed["reply"] = "Tamamlandı."
+                if parsed.get("state") == "idle":
+                    parsed["state"] = "finished"
+                last_reply = json.dumps(parsed, ensure_ascii=False)
+                break
+
+            if last_reply is None:
+                last_reply = packet("Maksimum kontrol adımına ulaşıldı.", "finished")
+            self.finished_reply.emit(last_reply)
         except requests.Timeout:
             append_log("NIM zaman aşımı.")
             self.finished_reply.emit(packet("NIM yanıtı zaman aşımına uğradı (45 sn). Ekran görüntüsünü kapatıp tekrar dene.", "blocked"))
         except Exception as exc:
             append_log(f"NIM hata: {exc}")
             self.finished_reply.emit(packet(f"NIM bağlantısında hata oluştu: {str(exc)[:110]}", "blocked"))
+        finally:
+            self._emit_cursor(False)
+            self.aura_event.emit(False, "idle")
 
-    def _ask(self) -> str:
+    def _build_screen_context(self, shot: dict) -> str:
+        fg = control.foreground_title() or "(yok)"
+        wins = [w["title"] for w in control.list_windows(exclude_hwnd=self.echo_hwnd, limit=10)]
+        cx, cy = control.cursor_pos()
+        return (
+            f"[EKRAN BAĞLAMI]\n"
+            f"Görüntü koordinat uzayı: {shot['img_w']}x{shot['img_h']} (ızgara adımı {control.GRID_STEP}px; "
+            f"gerçek ekran {shot['screen_w']}x{shot['screen_h']})\n"
+            f"Aktif pencere: {fg}\n"
+            f"Açık pencereler: {', '.join(wins) if wins else '(yok)'}\n"
+            f"Fiziksel imleç: ({cx}, {cy})"
+        )
+
+    def _ask(self, extra_notes=None) -> str:
         if not self.api_key:
             return packet("NVIDIA NIM API anahtarı girilmemiş. Ayar simgesinden nvapi-... anahtarını kaydet.", "alerting")
 
+        self._last_shot = None
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
         for idx, item in enumerate(self.history):
             is_last_user = idx == len(self.history) - 1 and item["role"] == "user"
             if is_last_user and self.include_screen:
                 try:
-                    b64 = capture_screen_base64()
+                    shot = control.capture_screen(max_width=1600, grid=True, quality=80)
+                    self._last_shot = shot
+                    ctx = self._build_screen_context(shot)
+                    prompt_text = f"{item['text']}\n\n{ctx}"
+                    if extra_notes:
+                        prompt_text += "\n\n[YÜRÜTME GEÇMİŞİ]\n" + "\n".join(extra_notes)
                     messages.append({
                         "role": "user",
                         "content": [
-                            {"type": "text", "text": item["text"]},
-                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                            {"type": "text", "text": prompt_text},
+                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{shot['b64']}"}},
                         ],
                     })
                     continue
                 except Exception:
                     pass
-            messages.append({"role": item["role"], "content": item["text"]})
+            content_txt = item["text"]
+            if is_last_user and extra_notes:
+                content_txt += "\n\n[YÜRÜTME GEÇMİŞİ]\n" + "\n".join(extra_notes)
+            messages.append({"role": item["role"], "content": content_txt})
 
         payload = {
             "model": self.model,
             "messages": messages,
-            "temperature": 0.4,
+            "temperature": 0.3,
             "max_tokens": MAX_TOKENS,
         }
         headers = {
@@ -248,6 +434,9 @@ class CmdWorker(QThread):
 # ----------------------------------------------------------------- bridge
 class EchoBridge(QObject):
     aiResponse = Signal(str)
+    agentStep = Signal(str)
+    aiCursor = Signal(str)
+    agentAura = Signal(bool, str)
     cmdResult = Signal(str)
     configResult = Signal(str)
     cursorMoved = Signal(int, int)
@@ -257,6 +446,7 @@ class EchoBridge(QObject):
         self.window = window
         self.history = []
         self._workers = set()  # çalışan thread'lere referans tut (GC ile yok olmasın)
+        self._active_nim = None
         self._nim_busy = False
         self._cmd_busy = False
 
@@ -335,14 +525,33 @@ class EchoBridge(QObject):
         saved_cfg = self._load_saved_config()
         resolved_key = api_key.strip() or saved_cfg["apiKey"]
         resolved_model = model.strip() or saved_cfg["model"]
-        worker = NimWorker(resolved_key, resolved_model, list(self.history), include_screen)
+        hwnd = int(self.window.winId()) if hasattr(self.window, "winId") else 0
+        mapper = getattr(self.window, "physical_to_css", None)
+        worker = NimWorker(
+            resolved_key,
+            resolved_model,
+            list(self.history),
+            include_screen,
+            echo_hwnd=hwnd,
+            coord_mapper=mapper,
+        )
+        self._active_nim = worker
         worker.finished_reply.connect(self._on_nim_done)
+        worker.step_update.connect(self.agentStep.emit)
+        worker.cursor_event.connect(self.aiCursor.emit)
+        worker.aura_event.connect(self.agentAura.emit)
         self._track(worker)
         worker.start()
+
+    @Slot()
+    def abortAgent(self):
+        if self._active_nim is not None:
+            self._active_nim.abort()
 
     @Slot(str)
     def _on_nim_done(self, payload_str: str):
         self._nim_busy = False
+        self._active_nim = None
         try:
             data = json.loads(payload_str)
             reply = data.get("reply", "")
@@ -366,6 +575,7 @@ class EchoBridge(QObject):
         self._track(worker)
         worker.start()
 
+    @Slot(str)
     def _on_cmd_done(self, payload_str: str):
         self._cmd_busy = False
         self.cmdResult.emit(payload_str)
@@ -398,6 +608,7 @@ class EchoOverlayWindow(QMainWindow):
         self._input_fail_safe = False
         self._input_failsafe_logged = False
         self._tick_count = 0
+        self._coord_cache = (0, 0, 1, 1, 0.0, 0.0, 1.0)
 
         self.setGeometry(QGuiApplication.primaryScreen().geometry())
 
@@ -431,6 +642,8 @@ class EchoOverlayWindow(QMainWindow):
 
         self.view.setUrl(QUrl.fromLocalFile(resource_path("ui.html")))
         self.show()
+        if sys.platform == "win32" and not os.environ.get("ECHO_NO_CAPTURE_AFFINITY"):
+            control.exclude_from_capture(int(self.winId()))
 
         # Güvenli varsayılan: arayüz rect'leri gelene kadar masaüstü tıklanabilir kalsın
         self.set_click_through(True)
@@ -438,6 +651,14 @@ class EchoOverlayWindow(QMainWindow):
         self.timer.setInterval(16)
         self.timer.timeout.connect(self._tick)
         self.timer.start()
+
+    def physical_to_css(self, sx: int, sy: int):
+        ox, oy, widget_width, widget_height, viewport_width, viewport_height, dpr = self._coord_cache
+        lx = (sx / dpr) - ox
+        ly = (sy / dpr) - oy
+        css_x = round(lx * viewport_width / widget_width) if viewport_width else round(lx)
+        css_y = round(ly * viewport_height / widget_height) if viewport_height else round(ly)
+        return css_x, css_y
 
     # -- click-through -------------------------------------------------------
     def set_hit_rects(self, rects_json: str) -> bool:
@@ -520,9 +741,15 @@ class EchoOverlayWindow(QMainWindow):
         # coordinates to the exact viewport reported by the WebView. Windows
         # display scaling can make these dimensions differ.
         local = self.view.mapFromGlobal(QCursor.pos())
+        origin = self.view.mapToGlobal(QPoint(0, 0))
         viewport_width, viewport_height = self._hit_viewport
         widget_width = max(1, self.view.width())
         widget_height = max(1, self.view.height())
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        self._coord_cache = (
+            origin.x(), origin.y(), widget_width, widget_height,
+            viewport_width, viewport_height, dpr,
+        )
         css_x = round(local.x() * viewport_width / widget_width) if viewport_width else local.x()
         css_y = round(local.y() * viewport_height / widget_height) if viewport_height else local.y()
         key = (css_x, css_y)

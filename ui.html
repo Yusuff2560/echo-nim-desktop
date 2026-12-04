@@ -5,6 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Echo Overlay</title>
   <style>
+    :root {
+      --bg-glass: rgba(8, 11, 18, 0.88);
+      --bg-surface: rgba(17, 24, 39, 0.62);
+      --border-hair: rgba(148, 163, 184, 0.16);
+      --border-cyan: rgba(56, 189, 248, 0.34);
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --text-main: #f1f5f9;
+      --text-dim: #94a3b8;
+    }
+
     * { box-sizing: border-box; user-select: none; }
     html, body {
       width: 100vw;
@@ -13,10 +24,12 @@
       padding: 0;
       overflow: hidden;
       background: transparent !important;
-      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
-      color: #f8fafc;
+      font-family: "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
+      color: var(--text-main);
+      -webkit-font-smoothing: antialiased;
     }
 
+    /* Açılış kenar nabzı */
     #edgePulse {
       position: fixed;
       inset: 0;
@@ -24,17 +37,116 @@
       z-index: 20;
       opacity: 0;
       box-shadow:
-        inset 0 0 46px 12px rgba(56, 189, 248, 0.52),
-        inset 0 0 115px 24px rgba(125, 211, 252, 0.25);
-      border: 3px solid rgba(125, 211, 252, 0.38);
+        inset 0 0 52px 14px rgba(56, 189, 248, 0.55),
+        inset 0 0 120px 26px rgba(14, 165, 233, 0.28);
+      border: 2px solid rgba(125, 211, 252, 0.45);
     }
-    #edgePulse.running { animation: edgeBreath 2.4s ease-in-out forwards; }
+    #edgePulse.running { animation: edgeBreath 1.4s ease-in-out forwards; }
     @keyframes edgeBreath {
       0%   { opacity: 0; }
-      22%  { opacity: 0.85; }
-      46%  { opacity: 0.25; }
-      74%  { opacity: 0.90; }
+      28%  { opacity: 0.92; }
+      65%  { opacity: 0.42; }
       100% { opacity: 0; }
+    }
+
+    /* Aktif ekran kontrolü sırasında yanlarda/üstte/altta mavi ışık çerçevesi */
+    #controlAura {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 24;
+      opacity: 0;
+      transition: opacity 0.24s ease;
+      box-shadow:
+        inset 0 0 56px 14px rgba(56, 189, 248, 0.56),
+        inset 0 0 140px 28px rgba(14, 165, 233, 0.24);
+      border: 2px solid rgba(56, 189, 248, 0.58);
+    }
+    #controlAura.active {
+      opacity: 1;
+      animation: auraPulse 1.9s ease-in-out infinite;
+    }
+    @keyframes auraPulse {
+      0%, 100% {
+        box-shadow:
+          inset 0 0 46px 10px rgba(56, 189, 248, 0.44),
+          inset 0 0 115px 22px rgba(14, 165, 233, 0.18);
+      }
+      50% {
+        box-shadow:
+          inset 0 0 68px 16px rgba(56, 189, 248, 0.72),
+          inset 0 0 155px 34px rgba(56, 189, 248, 0.30);
+      }
+    }
+    .aura-pill {
+      position: fixed;
+      top: 12px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-8px);
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: rgba(8, 12, 22, 0.86);
+      border: 1px solid rgba(56, 189, 248, 0.48);
+      box-shadow: 0 8px 26px rgba(14, 165, 233, 0.28);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: #bae6fd;
+      opacity: 0;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+    }
+    #controlAura.active .aura-pill {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+    .aura-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #38bdf8;
+      box-shadow: 0 0 10px #38bdf8;
+    }
+
+    /* Echo'nun mavi AI imleci */
+    #aiCursor {
+      position: fixed;
+      left: 0;
+      top: 0;
+      z-index: 95;
+      pointer-events: none;
+      opacity: 0;
+      transform: translate3d(-100px, -100px, 0);
+      transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
+      will-change: transform, opacity;
+    }
+    #aiCursor.visible { opacity: 1; }
+    #aiCursor svg {
+      width: 28px;
+      height: 28px;
+      display: block;
+      filter: drop-shadow(0 0 10px rgba(56, 189, 248, 0.95)) drop-shadow(0 2px 5px rgba(0, 0, 0, 0.55));
+    }
+    #aiCursorRipple {
+      position: absolute;
+      left: 2px;
+      top: 2px;
+      width: 14px;
+      height: 14px;
+      margin-left: -7px;
+      margin-top: -7px;
+      border-radius: 50%;
+      border: 2px solid #38bdf8;
+      box-shadow: 0 0 14px rgba(56, 189, 248, 0.8);
+      opacity: 0;
+      transform: scale(0.4);
+    }
+    #aiCursorRipple.pop { animation: cursorClick 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+    @keyframes cursorClick {
+      0%   { opacity: 0.95; transform: scale(0.4); }
+      100% { opacity: 0; transform: scale(2.8); }
     }
 
     #sideFlare {
@@ -48,7 +160,7 @@
       z-index: 22;
       opacity: 0;
     }
-    #sideFlare.running { animation: flareOut 1.0s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+    #sideFlare.running { animation: flareOut 0.85s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
     .flare-core {
       position: absolute; right: 12px; top: 50%; width: 16px; height: 165px;
       transform: translateY(-50%); border-radius: 999px;
@@ -72,105 +184,276 @@
 
     .echo-dock {
       position: fixed;
-      right: 34px;
+      right: 28px;
       top: 48%;
       display: flex;
       align-items: center;
-      gap: 14px;
+      gap: 12px;
       z-index: 35;
       pointer-events: none;
     }
     .stage-wrap {
       position: relative;
-      width: 168px;
-      height: 168px;
+      width: 154px;
+      height: 154px;
       display: grid;
       place-items: center;
       cursor: pointer;
       pointer-events: auto;
-      filter: drop-shadow(0 14px 28px rgba(0, 0, 0, 0.45));
+      filter: drop-shadow(0 16px 32px rgba(0, 0, 0, 0.52));
     }
     #grokSvg { width: 100%; height: 100%; overflow: visible; }
 
+    /* Yenilenmiş minimalist Obsidian-Glass sohbet paneli */
     .chat-panel {
-      width: 325px;
-      background: rgba(10, 17, 32, 0.88);
-      backdrop-filter: blur(20px);
-      border: 1px solid rgba(125, 211, 252, 0.28);
-      border-radius: 18px;
+      width: 348px;
+      background: var(--bg-glass);
+      backdrop-filter: blur(26px) saturate(140%);
+      border: 1px solid var(--border-hair);
+      border-radius: 16px;
       padding: 12px;
-      box-shadow: 0 20px 46px rgba(0, 0, 0, 0.52);
+      box-shadow:
+        0 24px 56px rgba(0, 0, 0, 0.62),
+        0 0 0 1px rgba(56, 189, 248, 0.08),
+        inset 0 1px 0 rgba(255, 255, 255, 0.08);
       display: flex;
       flex-direction: column;
-      gap: 8px;
-      transform: translateX(20px) scale(0.94);
+      gap: 10px;
+      transform: translateX(18px) scale(0.95);
       opacity: 0;
       pointer-events: none;
-      transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+      transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
     }
     .chat-panel.open { transform: translateX(0) scale(1); opacity: 1; pointer-events: auto; }
 
+    .panel-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-bottom: 8px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+    }
+    .brand-group { display: flex; align-items: center; gap: 8px; }
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 10px var(--accent);
+      transition: background 0.25s ease, box-shadow 0.25s ease;
+    }
+    .brand-name {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      color: #f8fafc;
+    }
+    .tag {
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 9.5px;
+      letter-spacing: 0.06em;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      color: #cbd5e1;
+    }
+
     .chat-msgs {
-      max-height: 175px;
+      max-height: 210px;
+      min-height: 54px;
       overflow-y: auto;
       scrollbar-width: none;
       -ms-overflow-style: none;
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 7px;
+      padding-right: 2px;
     }
     .chat-msgs::-webkit-scrollbar { display: none; width: 0; }
-    .msg { font-size: 12px; line-height: 1.42; padding: 7px 10px; border-radius: 12px; user-select: text; }
-    .msg-echo { background: rgba(30, 41, 59, 0.85); color: #e2e8f0; align-self: flex-start; }
-    .msg-user { background: rgba(14, 165, 233, 0.30); color: #f0f9ff; align-self: flex-end; }
-    .msg-thinking {
-      background: rgba(88, 28, 135, 0.45);
-      border: 1px solid rgba(192, 132, 252, 0.35);
-      color: #e9d5ff;
-      align-self: flex-start;
-      animation: thinkPulse 1.2s ease-in-out infinite;
+
+    .msg {
+      font-size: 12.5px;
+      line-height: 1.48;
+      padding: 8px 11px;
+      border-radius: 10px;
+      user-select: text;
+      word-break: break-word;
     }
-    @keyframes thinkPulse {
-      0%, 100% { opacity: 0.55; }
-      50% { opacity: 1; }
+    .msg-echo {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      border-left: 2px solid var(--accent);
+      color: #e2e8f0;
+      align-self: stretch;
+    }
+    .msg-user {
+      background: rgba(14, 165, 233, 0.16);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      color: #f0f9ff;
+      align-self: flex-end;
+      max-width: 86%;
+    }
+    .msg-thinking {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: 10px;
+      background: rgba(56, 189, 248, 0.09);
+      border: 1px solid rgba(56, 189, 248, 0.26);
+      color: #bae6fd;
+      font-size: 11.5px;
+    }
+    .think-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .think-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .think-bars { display: inline-flex; align-items: center; gap: 2.5px; height: 12px; flex-shrink: 0; }
+    .think-bars span {
+      width: 2.5px;
+      height: 6px;
+      border-radius: 2px;
+      background: #38bdf8;
+      animation: barPulse 0.9s ease-in-out infinite;
+    }
+    .think-bars span:nth-child(2) { animation-delay: 0.15s; }
+    .think-bars span:nth-child(3) { animation-delay: 0.30s; }
+    @keyframes barPulse {
+      0%, 100% { height: 4px; opacity: 0.45; }
+      50% { height: 12px; opacity: 1; }
     }
 
     .row-flex { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-    .tag { font-size: 10px; padding: 2px 7px; border-radius: 999px; background: rgba(56, 189, 248, 0.16); color: #7dd3fc; }
     .btn-mini {
-      background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.14);
-      color: #f8fafc; border-radius: 8px; padding: 4px 8px; font-size: 11px; cursor: pointer;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.11);
+      color: #e2e8f0;
+      border-radius: 8px;
+      padding: 4px 9px;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
     }
-    .btn-mini:hover { background: rgba(56, 189, 248, 0.25); }
+    .btn-mini:hover {
+      background: rgba(56, 189, 248, 0.18);
+      border-color: rgba(56, 189, 248, 0.42);
+      color: #ffffff;
+    }
+    .btn-send {
+      background: rgba(56, 189, 248, 0.22);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      color: #e0f2fe;
+      font-weight: 600;
+      padding: 7px 12px;
+      border-radius: 10px;
+      flex-shrink: 0;
+    }
+    .btn-send:hover { background: rgba(56, 189, 248, 0.36); }
+    .btn-stop {
+      padding: 2px 7px;
+      font-size: 10px;
+      border-radius: 6px;
+      background: rgba(244, 63, 94, 0.16);
+      border: 1px solid rgba(244, 63, 94, 0.38);
+      color: #fecdd3;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .btn-stop:hover { background: rgba(244, 63, 94, 0.32); }
 
-    .chat-input {
-      width: 100%; background: rgba(2, 6, 23, 0.8); border: 1px solid rgba(148, 163, 184, 0.28);
-      border-radius: 10px; padding: 7px 10px; color: #fff; font-size: 12px; outline: none; user-select: text;
+    .input-shell {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px;
+      border-radius: 12px;
+      background: rgba(2, 5, 11, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      transition: border-color 0.18s ease, box-shadow 0.18s ease;
     }
+    .input-shell:focus-within {
+      border-color: rgba(56, 189, 248, 0.55);
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.12);
+    }
+    .chat-input {
+      width: 100%;
+      background: transparent;
+      border: none;
+      padding: 6px 8px;
+      color: #f8fafc;
+      font-size: 12.5px;
+      outline: none;
+      user-select: text;
+    }
+    .chat-input::placeholder { color: #64748b; }
 
     .cfg-box {
-      display: none; flex-direction: column; gap: 6px; padding: 8px;
-      background: rgba(2, 6, 23, 0.75); border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.12);
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      padding: 9px;
+      background: rgba(2, 6, 15, 0.78);
+      border-radius: 12px;
+      border: 1px solid rgba(148, 163, 184, 0.16);
     }
     .cfg-box.open { display: flex; }
-    .cfg-box label { font-size: 10px; color: #94a3b8; }
+    .cfg-box label { font-size: 10.5px; color: var(--text-dim); }
+    .cfg-field {
+      width: 100%;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      border-radius: 8px;
+      padding: 6px 8px;
+      color: #f8fafc;
+      font-size: 11.5px;
+      outline: none;
+      user-select: text;
+    }
+    .cfg-field:focus { border-color: rgba(56, 189, 248, 0.52); }
 
     .cmd-box {
-      display: none; flex-direction: column; gap: 6px; padding: 8px;
-      background: rgba(120, 53, 15, 0.35); border-radius: 12px; border: 1px solid rgba(250, 204, 21, 0.45);
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      padding: 9px;
+      background: rgba(120, 53, 15, 0.28);
+      border-radius: 12px;
+      border: 1px solid rgba(250, 204, 21, 0.42);
     }
     .cmd-box.open { display: flex; }
-    .cmd-code { font-family: Consolas, monospace; font-size: 11px; color: #fef08a; word-break: break-all; }
+    .cmd-code { font-family: Consolas, monospace; font-size: 11px; color: #fef08a; word-break: break-all; user-select: text; }
 
     .mini-bar {
-      position: fixed; right: 34px; bottom: 52px; z-index: 36;
-      display: flex; gap: 6px; opacity: 0; pointer-events: none; transition: opacity 0.3s ease;
+      position: fixed;
+      right: 28px;
+      bottom: 36px;
+      z-index: 36;
+      display: flex;
+      gap: 6px;
+      padding: 5px 6px;
+      border-radius: 12px;
+      background: rgba(8, 11, 18, 0.76);
+      backdrop-filter: blur(18px);
+      border: 1px solid var(--border-hair);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s ease;
     }
     .mini-bar.show { opacity: 1; pointer-events: auto; }
   </style>
 </head>
 <body>
   <div id="edgePulse"></div>
+  <div id="controlAura">
+    <div class="aura-pill"><span class="aura-dot"></span><span>ECHO KONTROLDE · ESC ile durdur</span></div>
+  </div>
+  <div id="aiCursor">
+    <div id="aiCursorRipple"></div>
+    <svg viewBox="0 0 28 28" fill="none">
+      <path d="M4 3L22 12.5L13.8 15.2L10.5 23.5L4 3Z" fill="#38bdf8" stroke="#e0f2fe" stroke-width="1.8" stroke-linejoin="round"/>
+    </svg>
+  </div>
   <div id="sideFlare">
     <div class="flare-core"></div>
     <div class="flare-ray r1"></div>
@@ -181,13 +464,13 @@
 
   <div id="echoDock" class="echo-dock">
     <div id="chatPanel" class="chat-panel">
-      <div class="row-flex">
-        <div class="row-flex">
-          <strong style="font-size:12px;color:#bae6fd;">ECHO</strong>
+      <div class="panel-head">
+        <div class="brand-group">
+          <span id="statusDot" class="status-dot"></span>
+          <strong class="brand-name">ECHO</strong>
           <span id="stateTag" class="tag">IDLE</span>
         </div>
         <div class="row-flex">
-          <span class="tag" style="background:rgba(52,211,153,0.16);color:#6ee7b7;">NIM VL</span>
           <button id="btnCfg" type="button" class="btn-mini">Ayar</button>
           <button id="btnHide" type="button" class="btn-mini">Gizle</button>
           <button id="btnQuit" type="button" class="btn-mini" title="Echo'dan çık">✕</button>
@@ -196,11 +479,11 @@
 
       <div id="cfgBox" class="cfg-box">
         <label>NVIDIA NIM API Key (nvapi-...)</label>
-        <input id="apiKeyInput" type="password" class="chat-input" placeholder="nvapi-..." />
+        <input id="apiKeyInput" type="password" class="cfg-field" placeholder="nvapi-..." />
         <label>Model</label>
-        <input id="modelInput" type="text" class="chat-input" value="nvidia/nemotron-3.5-super-vl-120b-a12b" />
+        <input id="modelInput" type="text" class="cfg-field" value="nvidia/nemotron-3.5-super-vl-120b-a12b" />
         <label style="display:flex;align-items:center;gap:6px;color:#e2e8f0;cursor:pointer;">
-          <input id="chkScreen" type="checkbox" checked /> Ekran görüntüsü gönder
+          <input id="chkScreen" type="checkbox" checked /> Ekranı gör ve kontrol et (100px ızgara)
         </label>
         <button id="btnSaveCfg" type="button" class="btn-mini">Kaydet</button>
       </div>
@@ -208,7 +491,7 @@
       <div id="chatMsgs" class="chat-msgs"></div>
 
       <div id="cmdBox" class="cmd-box">
-        <div style="font-size:11px;color:#fde047;">Komut Onayı:</div>
+        <div style="font-size:11px;color:#fde047;">PowerShell Komut Onayı:</div>
         <div id="cmdText" class="cmd-code"></div>
         <div class="row-flex">
           <button id="btnRunCmd" type="button" class="btn-mini">Çalıştır</button>
@@ -216,9 +499,9 @@
         </div>
       </div>
 
-      <form id="chatForm" class="row-flex">
-        <input id="chatInput" type="text" class="chat-input" placeholder="Echo'ya yaz... (Enter)" autocomplete="off" />
-        <button type="submit" class="btn-mini">Gönder</button>
+      <form id="chatForm" class="input-shell">
+        <input id="chatInput" type="text" class="chat-input" placeholder="Komut ver veya sor... (Enter)" autocomplete="off" />
+        <button type="submit" class="btn-mini btn-send">Gönder</button>
       </form>
     </div>
 
@@ -392,12 +675,16 @@
       let thinkingMsgEl = null;
 
       const edgePulse = document.getElementById("edgePulse");
+      const controlAura = document.getElementById("controlAura");
+      const aiCursor = document.getElementById("aiCursor");
+      const aiCursorRipple = document.getElementById("aiCursorRipple");
       const sideFlare = document.getElementById("sideFlare");
       const echoDock = document.getElementById("echoDock");
       const chatPanel = document.getElementById("chatPanel");
       const chatMsgs = document.getElementById("chatMsgs");
       const chatInput = document.getElementById("chatInput");
       const stateTag = document.getElementById("stateTag");
+      const statusDot = document.getElementById("statusDot");
       const miniBar = document.getElementById("miniBar");
       const cfgBox = document.getElementById("cfgBox");
       const apiKeyInput = document.getElementById("apiKeyInput");
@@ -406,6 +693,19 @@
       const cmdBox = document.getElementById("cmdBox");
       const cmdText = document.getElementById("cmdText");
       const stageWrap = document.getElementById("stageWrap");
+
+      const DOT_COLORS = {
+        idle: "#38bdf8",
+        discover: "#38bdf8",
+        greeting: "#22d3ee",
+        curious: "#60a5fa",
+        thinking: "#a78bfa",
+        working: "#f59e0b",
+        alerting: "#eab308",
+        finished: "#34d399",
+        blocked: "#f43f5e",
+        drowsy: "#818cf8"
+      };
 
       function addMsg(who, txt) {
         const d = document.createElement("div");
@@ -423,14 +723,44 @@
         thinkingMsgEl = null;
       }
 
-      function showThinking() {
-        clearThinking();
+      function showThinking(label = "Düşünüyor...") {
+        if (thinkingMsgEl) {
+          const t = thinkingMsgEl.querySelector(".think-text");
+          if (t) t.textContent = label;
+          chatMsgs.scrollTop = chatMsgs.scrollHeight;
+          return;
+        }
         const d = document.createElement("div");
-        d.className = "msg msg-thinking";
-        d.textContent = "Düşünüyor...";
+        d.className = "msg-thinking";
+        d.innerHTML =
+          '<span class="think-left">' +
+          '<span class="think-bars"><span></span><span></span><span></span></span>' +
+          '<span class="think-text"></span>' +
+          '</span>' +
+          '<button type="button" class="btn-stop">Durdur</button>';
+        d.querySelector(".think-text").textContent = label;
+        d.querySelector(".btn-stop").addEventListener("click", () => bridge?.abortAgent());
         chatMsgs.appendChild(d);
         chatMsgs.scrollTop = chatMsgs.scrollHeight;
         thinkingMsgEl = d;
+      }
+
+      function updateAiCursor(payload) {
+        if (!payload || !payload.active) {
+          aiCursor.classList.remove("visible");
+          return;
+        }
+        const x = Math.round(payload.x || 0);
+        const y = Math.round(payload.y || 0);
+        aiCursor.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+        aiCursor.classList.add("visible");
+        pointer.x = x;
+        pointer.y = y;
+        if (payload.click) {
+          aiCursorRipple.classList.remove("pop");
+          void aiCursorRipple.offsetWidth;
+          aiCursorRipple.classList.add("pop");
+        }
       }
 
       function setState(name) {
@@ -438,6 +768,9 @@
         curState = name;
         if (name !== "discover") lookOverride = null;
         stateTag.textContent = cfg.label;
+        const c = DOT_COLORS[name] || "#38bdf8";
+        statusDot.style.background = c;
+        statusDot.style.boxShadow = `0 0 10px ${c}`;
         sp.scale.set(cfg.scale);
         sp.eyeH.set(cfg.h);
         sp.happy.set(cfg.happy);
@@ -458,19 +791,14 @@
           lookOverride = { yaw: -35, pitch: -5, roll: -5 };
           blink();
           chatPanel.classList.add("open");
-          addMsg("echo", isNewPc ? "Hmm... C:\\Echo\\log.txt bulamadım. Burası yeni bir PC!" : "Sistemi taradım, C:\\Echo\\log.txt kaydı hazır.");
-        }, 500));
-        timers.push(setTimeout(() => {
-          lookOverride = { yaw: -20, pitch: 18, roll: 10 };
-          addMsg("echo", "Etrafa şöyle bir baktım, ekran ve süreçler izleniyor.");
-        }, 2300));
+          addMsg("echo", isNewPc ? "Yeni PC algılandı — ekran görüşü, mavi imleç ve kontrol becerileri aktif." : "Echo hazır. Ekranı görebiliyor ve doğrudan kontrol edebiliyorum.");
+          setState("greeting");
+          chatInput.focus();
+        }, 350));
         timers.push(setTimeout(() => {
           lookOverride = null;
-          setState("greeting");
-          addMsg("echo", "Selam! Ben Echo. Ekranını görebiliyorum — bugün neye bakalım?");
-          chatInput.focus();
-        }, 4200));
-        timers.push(setTimeout(() => { if (curState === "greeting") setState("idle"); }, 6400));
+          if (curState === "greeting") setState("idle");
+        }, 2800));
       }
 
       function playUsbSequence(isNewPc = true) {
@@ -667,12 +995,24 @@
           new QWebChannel(window.qt.webChannelTransport, (ch) => {
             bridge = ch.objects.echoBridge;
             bridge.cursorMoved.connect((x, y) => { pointer.x = x; pointer.y = y; });
+            bridge.agentStep.connect((label) => {
+              showThinking(label || "İşleniyor...");
+            });
+            bridge.aiCursor.connect((raw) => {
+              try { updateAiCursor(JSON.parse(raw)); } catch {}
+            });
+            bridge.agentAura.connect((active) => {
+              controlAura.classList.toggle("active", !!active);
+              if (active) setState("working");
+            });
             bridge.configResult.connect((message) => {
               addMsg("echo", message);
               if (message === "NIM ayarları kaydedildi.") cfgBox.classList.remove("open");
             });
             bridge.aiResponse.connect((raw) => {
               clearThinking();
+              controlAura.classList.remove("active");
+              updateAiCursor({ active: false });
               try {
                 const obj = JSON.parse(raw);
                 if (obj.reply) addMsg("echo", obj.reply);
