@@ -37,8 +37,12 @@ public sealed class OverlayForm : Form
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmFlush();
+
     public WebView2 WebView { get; }
     public AgentService Agent { get; } = new();
+    public NotifyIcon? TrayIcon { get; set; }
     public bool PageReady { get; private set; }
     public bool HitRectsReceived { get; private set; }
     public bool IsClickThrough => _clickThrough == true;
@@ -79,6 +83,31 @@ public sealed class OverlayForm : Form
         Agent.AuraChanged += active => PostToUi(new { type = "agentAura", active });
         Agent.CursorChanged += (active, x, y, click, label) =>
             PostToUi(new { type = "aiCursor", active, x, y, click, label });
+        Agent.PopupRequested += (title, msg, secs) =>
+            EchoPopupForm.ShowPopup(this, title, msg, secs);
+        Agent.NotifyRequested += (title, msg) =>
+        {
+            BeginInvoke(() =>
+            {
+                try { TrayIcon?.ShowBalloonTip(3500, title, msg, ToolTipIcon.Info); } catch { }
+            });
+        };
+        Agent.SelfControlRequested += op =>
+        {
+            BeginInvoke(() =>
+            {
+                if (op == "quit")
+                {
+                    var t = new System.Windows.Forms.Timer { Interval = 650 };
+                    t.Tick += (_, _) => { t.Stop(); t.Dispose(); QuitApplication(); };
+                    t.Start();
+                }
+                else
+                {
+                    PostToUi(new { type = "selfControl", op });
+                }
+            });
+        };
 
         _tickTimer = new System.Windows.Forms.Timer { Interval = 16 };
         _tickTimer.Tick += (_, _) => OnTick();
@@ -119,8 +148,38 @@ public sealed class OverlayForm : Form
         if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ECHO_NO_CAPTURE_AFFINITY")))
             ControlEngine.ExcludeFromCapture(Handle, true);
 
+        IntPtr capturedHwnd = Handle;
+        Agent.CustomScreenCapturer = () => CaptureWithoutSelf(capturedHwnd);
+        AgentService.PreWarmConnection();
+
         SetClickThrough(true);
         await InitWebViewAsync();
+    }
+
+    private static ScreenShot CaptureWithoutSelf(IntPtr hwnd)
+    {
+        bool cloaked = false;
+        try
+        {
+            if (hwnd != IntPtr.Zero)
+            {
+                int on = 1;
+                if (DwmSetWindowAttribute(hwnd, 13 /* DWMWA_CLOAK */, ref on, sizeof(int)) == 0)
+                {
+                    cloaked = true;
+                    DwmFlush();
+                }
+            }
+            return ControlEngine.CaptureScreen(maxWidth: 1440, drawGrid: true, jpegQuality: 76);
+        }
+        finally
+        {
+            if (cloaked)
+            {
+                int off = 0;
+                DwmSetWindowAttribute(hwnd, 13, ref off, sizeof(int));
+            }
+        }
     }
 
     private async Task InitWebViewAsync()
@@ -269,7 +328,7 @@ public sealed class OverlayForm : Form
                     string model = root.TryGetProperty("model", out var mEl) ? (mEl.GetString() ?? "") : "";
                     bool includeScreen = !root.TryGetProperty("includeScreen", out var sEl) || sEl.ValueKind != JsonValueKind.False;
                     IntPtr hwnd = Handle;
-                    var reply = await Agent.AskAsync(text, key, model, includeScreen, hwnd, PhysicalToCss);
+                    var reply = await Task.Run(() => Agent.AskAsync(text, key, model, includeScreen, hwnd, PhysicalToCss));
                     PostToUi(new
                     {
                         type = "aiResponse",
@@ -417,7 +476,7 @@ public sealed class OverlayForm : Form
     private async void OnTick()
     {
         _tickCount++;
-        if (PageReady && !_hitQueryPending && _tickCount % 4 == 0 && WebView.CoreWebView2 is not null)
+        if (PageReady && !_hitQueryPending && _tickCount % 16 == 0 && WebView.CoreWebView2 is not null)
         {
             _hitQueryPending = true;
             try
@@ -453,10 +512,10 @@ public sealed class OverlayForm : Form
         int cssX = vw > 0 ? (int)Math.Round(localX * vw / ww) : localX;
         int cssY = vh > 0 ? (int)Math.Round(localY * vh / wh) : localY;
 
-        if ((cssX, cssY) != _lastCssCursor)
+        if (Math.Abs(cssX - _lastCssCursor.X) >= 2 || Math.Abs(cssY - _lastCssCursor.Y) >= 2)
         {
             _lastCssCursor = (cssX, cssY);
-            if (PageReady && WebView.CoreWebView2 is not null)
+            if (Visible && PageReady && WebView.CoreWebView2 is not null)
                 PostToUi(new { type = "cursorMoved", x = cssX, y = cssY });
         }
 
@@ -501,6 +560,7 @@ public sealed class OverlayForm : Form
 
             _hitViewport = (vw, vh);
             _hitRects = list;
+            HitRectsReceived = true;
             return true;
         }
         catch

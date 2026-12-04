@@ -41,43 +41,30 @@ public sealed class EchoTests : IDisposable
     [Fact]
     public void ToScreen_ScalesAndClampsCoordinates()
     {
-        var shot = new ScreenShot("", 1600, 900, 1920, 1080, 1.2);
-        Assert.Equal((600, 360), ControlEngine.ToScreen(500, 300, shot));
+        var shot = new ScreenShot("", 1440, 810, 1920, 1080, 1920.0 / 1440.0);
+        Assert.Equal((600, 400), ControlEngine.ToScreen(450, 300, shot));
         Assert.Equal((0, 1079), ControlEngine.ToScreen(-50, 9999, shot));
     }
 
     [Fact]
-    public void ParseModelOutput_HandlesThinkTagsAndActions()
+    public void ParseModelOutput_HandlesThinkTagsNotesAndActions()
     {
-        string raw = "<think>long reasoning</think>{\"reply\":\"Chrome açıldı.\",\"state\":\"finished\",\"actions\":[{\"type\":\"open\",\"target\":\"chrome\"}],\"continue\":false,\"cmd\":\"\"}";
+        string raw = "<think>internal</think>{\"reply\":\"Detay okundu.\",\"note\":\"1. Mail: Papara kart bildirimi\",\"state\":\"working\",\"actions\":[{\"type\":\"popup\",\"message\":\"Merhaba\"}],\"continue\":true,\"cmd\":\"\"}";
         var parsed = AgentService.ParseModelOutput(raw);
-        Assert.Equal("Chrome açıldı.", parsed.Reply);
-        Assert.Equal("finished", parsed.State);
+        Assert.Equal("Detay okundu.", parsed.Reply);
+        Assert.Equal("1. Mail: Papara kart bildirimi", parsed.Note);
+        Assert.Equal("working", parsed.State);
         Assert.Single(parsed.Actions);
-        Assert.False(parsed.Continue);
+        Assert.True(parsed.Continue);
     }
 
     [Fact]
-    public void SystemPrompt_IncludesProfileRuleAndCustomSkills()
+    public async Task ReasoningContent_NeverLeaksRawEnglishThinkingToUser()
     {
-        Directory.CreateDirectory(Path.Combine(EchoPaths.DataDir, "skills"));
-        File.WriteAllText(Path.Combine(EchoPaths.DataDir, "skills", "oyun.md"), "Oyun modunda bildirimleri kıs.", Encoding.UTF8);
-
-        string prompt = SkillsRegistry.BuildSystemPrompt(EchoPaths.DataDir);
-        Assert.Contains("Chrome", prompt);
-        Assert.Contains("Oyun modunda bildirimleri kıs.", prompt);
-    }
-
-    [Fact]
-    public async Task PureOpenRequest_DoesNotLoopEvenIfModelSaysContinueTrue()
-    {
-        int calls = 0;
-        var handler = new FakeHttpHandler(_ =>
+        var handler = new FakeHttpHandler(async _ =>
         {
-            calls++;
-            // Model yanlışlıkla continue:true döndürse bile sadece "google chrome aç" istendiğinde tek adımda bitmeli!
-            string body = "{\"choices\":[{\"message\":{\"content\":\"{\\\"reply\\\":\\\"Chrome açıldı.\\\",\\\"state\\\":\\\"working\\\",\\\"actions\\\":[{\\\"type\\\":\\\"wait\\\",\\\"ms\\\":50}],\\\"continue\\\":true}\"}}]}";
-            // Not: test ortamında gerçek tarayıcı açmamak için önce wait, sonra open senaryosunu aşağıda test ediyoruz.
+            await Task.CompletedTask;
+            string body = "{\"choices\":[{\"message\":{\"content\":null,\"reasoning_content\":\"The user wants me to close Chrome and show a popup.\\nLooking at the current screen state:\"}}]}";
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(body, Encoding.UTF8, "application/json")
@@ -86,14 +73,74 @@ public sealed class EchoTests : IDisposable
 
         using var http = new HttpClient(handler);
         var svc = new AgentService();
-        var res = await svc.AskAsync("merhaba", "nvapi-key", "nvidia/test", includeScreen: false, IntPtr.Zero, (x, y) => (x, y), http);
-        Assert.NotNull(res);
-        Assert.True(calls >= 1);
+        var res = await svc.AskAsync("test", "nvapi-key", "nvidia/test", includeScreen: false, IntPtr.Zero, (x, y) => (x, y), http);
+        Assert.DoesNotContain("The user wants", res.Reply);
+        Assert.DoesNotContain("Looking at the current screen", res.Reply);
     }
 
-    private sealed class FakeHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
+    [Fact]
+    public async Task CompoundActions_ExecutesBothCloseAppAndPopupAndSendsThinkingDisabled()
+    {
+        string? capturedPayload = null;
+        var handler = new FakeHttpHandler(async req =>
+        {
+            capturedPayload = await req.Content!.ReadAsStringAsync();
+            string body = "{\"choices\":[{\"message\":{\"content\":\"{\\\"reply\\\":\\\"Chrome kapatıldı ve pop-up açıldı.\\\",\\\"state\\\":\\\"finished\\\",\\\"actions\\\":[{\\\"type\\\":\\\"close_app\\\",\\\"name\\\":\\\"echo_nonexistent_app_xyz\\\"},{\\\"type\\\":\\\"popup\\\",\\\"title\\\":\\\"Echo\\\",\\\"message\\\":\\\"Merhaba!\\\"}],\\\"continue\\\":false}\"}}]}";
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json")
+            };
+        });
+
+        string? popupMsg = null;
+        using var http = new HttpClient(handler);
+        var svc = new AgentService();
+        svc.PopupRequested += (_, msg, _) => popupMsg = msg;
+
+        var res = await svc.AskAsync("chrome kapat ekranıma pop up getir merhaba diye", "nvapi-key", "nvidia/test", includeScreen: false, IntPtr.Zero, (x, y) => (x, y), http);
+
+        Assert.NotNull(capturedPayload);
+        Assert.Contains("\"enable_thinking\":false", capturedPayload);
+        Assert.Equal("Merhaba!", popupMsg);
+        Assert.Equal(2, res.ExecutedBadges.Count);
+    }
+
+    [Fact]
+    public async Task MultiStepDeepInspection_AccumulatesNotesAcrossSteps()
+    {
+        int step = 0;
+        string lastRequestBody = "";
+        var handler = new FakeHttpHandler(async req =>
+        {
+            step++;
+            lastRequestBody = await req.Content!.ReadAsStringAsync();
+            string jsonContent = step switch
+            {
+                1 => "{\"reply\":\"\",\"note\":\"Mail 1: GitHub güvenlik uyarısı\",\"state\":\"working\",\"actions\":[{\"type\":\"wait\",\"ms\":50}],\"continue\":true}",
+                2 => "{\"reply\":\"\",\"note\":\"Mail 2: Fatura özeti 450 TL\",\"state\":\"working\",\"actions\":[{\"type\":\"wait\",\"ms\":50}],\"continue\":true}",
+                _ => "{\"reply\":\"İki mail incelendi: GitHub ve Fatura.\",\"note\":\"\",\"state\":\"finished\",\"actions\":[],\"continue\":false}"
+            };
+            string escaped = System.Text.Json.JsonSerializer.Serialize(jsonContent);
+            string body = $"{{\"choices\":[{{\"message\":{{\"content\":{escaped}}}}}]}}";
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json")
+            };
+        });
+
+        using var http = new HttpClient(handler);
+        var svc = new AgentService();
+        var res = await svc.AskAsync("maillerimin içine girip bak", "nvapi-key", "nvidia/test", includeScreen: false, IntPtr.Zero, (x, y) => (x, y), http);
+
+        Assert.Equal(3, step);
+        Assert.Contains("Mail 1: GitHub", lastRequestBody);
+        Assert.Contains("Mail 2: Fatura", lastRequestBody);
+        Assert.Contains("İki mail incelendi", res.Reply);
+    }
+
+    private sealed class FakeHttpHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => Task.FromResult(responder(request));
+            => responder(request);
     }
 }

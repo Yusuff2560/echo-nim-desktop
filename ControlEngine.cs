@@ -13,7 +13,8 @@ public sealed record ScreenShot(
     int ImgHeight,
     int ScreenWidth,
     int ScreenHeight,
-    double Scale);
+    double Scale,
+    ulong VisualHash = 0);
 
 public sealed record WindowEntry(IntPtr Hwnd, string Title, bool Minimized);
 
@@ -457,6 +458,52 @@ public static class ControlEngine
         return target.Title;
     }
 
+    public static int CloseAppWindows(string appOrTitle, IntPtr excludeHwnd = default)
+    {
+        string q = (appOrTitle ?? "").Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(q)) return 0;
+
+        int closed = 0;
+        string procAlias = q switch
+        {
+            "google chrome" or "chrome.exe" => "chrome",
+            "microsoft edge" or "edge" => "msedge",
+            "not defteri" => "notepad",
+            "hesap makinesi" => "calculatorapp",
+            _ => q.Replace(".exe", "")
+        };
+
+        // 1) Süreç adına göre ana pencereleri kapat
+        try
+        {
+            foreach (var p in Process.GetProcessesByName(procAlias))
+            {
+                try
+                {
+                    if (p.MainWindowHandle != IntPtr.Zero && p.MainWindowHandle != excludeHwnd)
+                    {
+                        if (p.CloseMainWindow()) closed++;
+                    }
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+        }
+        catch { }
+
+        // 2) Başlık eşleşmesine göre kalan görünür pencereleri kapat
+        foreach (var w in ListWindows(excludeHwnd, 50))
+        {
+            if (w.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                (procAlias == "chrome" && w.Title.Contains("Google Chrome", StringComparison.OrdinalIgnoreCase)))
+            {
+                PostMessageW(w.Hwnd, 0x0010, IntPtr.Zero, IntPtr.Zero);
+                closed++;
+            }
+        }
+        return closed;
+    }
+
     public static string FocusPreviousWindow(IntPtr excludeHwnd)
     {
         foreach (var w in ListWindows(excludeHwnd, 12))
@@ -488,7 +535,7 @@ public static class ControlEngine
         return (sx, sy);
     }
 
-    public static ScreenShot CaptureScreen(int maxWidth = 1600, bool drawGrid = true, long jpegQuality = 82)
+    public static ScreenShot CaptureScreen(int maxWidth = 1440, bool drawGrid = true, long jpegQuality = 76)
     {
         int screenW = Math.Max(1, GetSystemMetrics(0)); // SM_CXSCREEN (physical pixels in PerMonitorV2)
         int screenH = Math.Max(1, GetSystemMetrics(1)); // SM_CYSCREEN
@@ -498,6 +545,8 @@ public static class ControlEngine
         {
             gRaw.CopyFromScreen(0, 0, 0, 0, new Size(screenW, screenH), CopyPixelOperation.SourceCopy);
         }
+
+        ulong vHash = ComputeVisualHash(raw);
 
         int imgW = screenW;
         int imgH = screenH;
@@ -515,7 +564,8 @@ public static class ControlEngine
         if (imgW != screenW || imgH != screenH)
         {
             using var gScale = Graphics.FromImage(canvas);
-            gScale.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            gScale.InterpolationMode = InterpolationMode.Bilinear;
+            gScale.CompositingQuality = CompositingQuality.HighSpeed;
             gScale.DrawImage(raw, 0, 0, imgW, imgH);
         }
 
@@ -523,8 +573,8 @@ public static class ControlEngine
         if (drawGrid)
             DrawCoordinateOverlay(canvas, scale);
 
-        using var ms = new MemoryStream();
-        var encoder = ImageCodecInfo.GetImageEncoders().FirstOrDefault(c => c.FormatID == ImageFormat.Jpeg.Guid);
+        using var ms = new MemoryStream(96 * 1024);
+        var encoder = JpegEncoder;
         if (encoder is not null)
         {
             using var ep = new EncoderParameters(1);
@@ -542,7 +592,40 @@ public static class ControlEngine
             imgH,
             screenW,
             screenH,
-            scale);
+            scale,
+            vHash);
+    }
+
+    private static readonly ImageCodecInfo? JpegEncoder =
+        ImageCodecInfo.GetImageEncoders().FirstOrDefault(c => c.FormatID == ImageFormat.Jpeg.Guid);
+
+    private static ulong ComputeVisualHash(Bitmap bmp)
+    {
+        using var tiny = new Bitmap(8, 8, PixelFormat.Format24bppRgb);
+        using (var g = Graphics.FromImage(tiny))
+        {
+            g.InterpolationMode = InterpolationMode.Bilinear;
+            g.DrawImage(bmp, 0, 0, 8, 8);
+        }
+        int sum = 0;
+        Span<int> lum = stackalloc int[64];
+        for (int y = 0; y < 8; y++)
+        {
+            for (int x = 0; x < 8; x++)
+            {
+                Color c = tiny.GetPixel(x, y);
+                int v = (c.R * 3 + c.G * 4 + c.B) >> 3;
+                lum[y * 8 + x] = v;
+                sum += v;
+            }
+        }
+        int avg = sum / 64;
+        ulong hash = 0;
+        for (int i = 0; i < 64; i++)
+        {
+            if (lum[i] >= avg) hash |= (1UL << i);
+        }
+        return hash;
     }
 
     private static void DrawCoordinateOverlay(Bitmap bmp, double scale)

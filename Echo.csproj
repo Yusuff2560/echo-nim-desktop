@@ -9,7 +9,12 @@
     <AssemblyName>Echo</AssemblyName>
     <RootNamespace>EchoApp</RootNamespace>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
-    <DebugType>embedded</DebugType>
+    <DebugType>none</DebugType>
+    <SatelliteResourceLanguages>en;tr</SatelliteResourceLanguages>
+    <DebuggerSupport>false</DebuggerSupport>
+    <EnableUnsafeUTF7Encoding>false</EnableUnsafeUTF7Encoding>
+    <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+    <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
   </PropertyGroup>
 
   <ItemGroup>

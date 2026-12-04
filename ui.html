@@ -236,7 +236,7 @@
       border-bottom: 1px solid rgba(148, 163, 184, 0.12);
       flex-shrink: 0;
     }
-    .brand-group { display: flex; align-items: center; gap: 8px; }
+    .brand-group { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
     .status-dot {
       width: 7px;
       height: 7px;
@@ -244,12 +244,14 @@
       background: var(--accent);
       box-shadow: 0 0 10px var(--accent);
       transition: background 0.25s ease, box-shadow 0.25s ease;
+      flex-shrink: 0;
     }
     .brand-name {
       font-size: 11.5px;
       font-weight: 700;
-      letter-spacing: 0.12em;
+      letter-spacing: 0.11em;
       color: #f8fafc;
+      white-space: nowrap;
     }
     .tag {
       font-family: Consolas, "Cascadia Mono", monospace;
@@ -260,12 +262,13 @@
       background: rgba(255, 255, 255, 0.06);
       border: 1px solid rgba(255, 255, 255, 0.08);
       color: #cbd5e1;
+      white-space: nowrap;
     }
     .telemetry-strip {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      gap: 6px;
       padding: 5px 9px;
       border-radius: 8px;
       background: rgba(2, 6, 15, 0.58);
@@ -274,7 +277,10 @@
       font-size: 10px;
       color: #94a3b8;
       flex-shrink: 0;
+      white-space: nowrap;
+      overflow: hidden;
     }
+    .telemetry-strip span { white-space: nowrap; }
     .telemetry-strip b { color: #e0f2fe; font-weight: 600; }
 
     .chat-msgs {
@@ -823,10 +829,31 @@
         }
       }
 
+      function escapeHtml(s) {
+        return String(s || "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function formatRichText(s) {
+        let html = escapeHtml(s);
+        html = html.replace(/\*\*([^*]+)\*\*/g, '<strong style="color:#f8fafc;">$1</strong>');
+        html = html.replace(/`([^`]+)`/g, '<code style="background:rgba(15,23,42,0.85);padding:1px 5px;border-radius:4px;color:#7dd3fc;font-family:Consolas,monospace;font-size:11.5px;">$1</code>');
+        return html;
+      }
+
       function addMsg(who, txt, badges) {
         const d = document.createElement("div");
         d.className = `msg ${who === "user" ? "msg-user" : "msg-echo"}`;
-        d.textContent = txt;
+        if (who === "user") {
+          d.textContent = txt;
+        } else {
+          const body = document.createElement("div");
+          body.innerHTML = formatRichText(txt);
+          d.appendChild(body);
+        }
         if (Array.isArray(badges) && badges.length > 0) {
           const row = document.createElement("div");
           row.className = "msg-badges";
@@ -1225,9 +1252,31 @@
               case "openChat":
                 chatPanel.classList.add("open");
                 chatInput.focus();
+                post({ action: "hitRects", payload: window.echoGetHitRects() });
+                break;
+              case "selfControl":
+                if (msg.op === "hide") {
+                  chatPanel.classList.remove("open");
+                  cfgBox.classList.remove("open");
+                  modBox.classList.remove("open");
+                } else if (msg.op === "expand") {
+                  chatPanel.classList.add("open", "expanded");
+                } else if (msg.op === "compact") {
+                  chatPanel.classList.remove("expanded");
+                } else if (msg.op === "clear_chat") {
+                  chatMsgs.innerHTML = "";
+                  bridge.clearHistory();
+                }
+                post({ action: "hitRects", payload: window.echoGetHitRects() });
                 break;
             }
           });
+
+          if (typeof ResizeObserver !== "undefined") {
+            const ro = new ResizeObserver(() => post({ action: "hitRects", payload: window.echoGetHitRects() }));
+            ro.observe(chatPanel);
+            ro.observe(stageWrap);
+          }
 
           post({ action: "ready" });
           return;

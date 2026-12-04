@@ -21,6 +21,7 @@ internal static class Program
 
         using var form = new OverlayForm();
         using var tray = smokeMode ? null : CreateTrayIcon(form);
+        form.TrayIcon = tray;
 
         if (smokeMode)
             RunSmokeHarness(form);
