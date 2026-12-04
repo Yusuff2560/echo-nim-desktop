@@ -535,7 +535,6 @@ public sealed class AgentService
         req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
         return http.SendAsync(req, token);
     }
-    }
 
     private static string BuildScreenContext(ScreenShot shot, IntPtr echoHwnd)
     {
