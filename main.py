@@ -33,7 +33,7 @@ LEGACY_CFG_FILE = LEGACY_ECHO_DIR / "config.json"
 CRASH_FILE = ECHO_DIR / "crash.log"
 
 MAX_TOKENS = 4096
-HTTP_TIMEOUT = 90
+HTTP_TIMEOUT = 45
 HIT_PADDING = 6
 VALID_STATES = {
     "idle", "greeting", "curious", "thinking", "working",
@@ -160,7 +160,11 @@ class NimWorker(QThread):
     def run(self):
         try:
             self.finished_reply.emit(self._ask())
+        except requests.Timeout:
+            append_log("NIM zaman aşımı.")
+            self.finished_reply.emit(packet("NIM yanıtı zaman aşımına uğradı (45 sn). Ekran görüntüsünü kapatıp tekrar dene.", "blocked"))
         except Exception as exc:
+            append_log(f"NIM hata: {exc}")
             self.finished_reply.emit(packet(f"NIM bağlantısında hata oluştu: {str(exc)[:110]}", "blocked"))
 
     def _ask(self) -> str:
@@ -208,7 +212,7 @@ class NimWorker(QThread):
 
         choices = resp.json().get("choices") or []
         message = (choices[0].get("message") or {}) if choices else {}
-        content = message.get("content")  # None gelebilir
+        content = message.get("content") or message.get("reasoning_content")
         return json.dumps(parse_model_output(content), ensure_ascii=False)
 
 
@@ -260,12 +264,7 @@ class EchoBridge(QObject):
         self._workers.add(worker)
         worker.finished.connect(lambda w=worker: self._workers.discard(w))
 
-    @Slot(result=str)
-    def getInitInfo(self) -> str:
-        self.window.mark_bridge_ready()
-        is_new_pc = not LOG_FILE.exists() and not LEGACY_LOG_FILE.exists()
-        if is_new_pc:
-            append_log("Echo ilk kurulum: Yeni PC algılandı.")
+    def _load_saved_config(self) -> dict:
         env_api_key = os.environ.get("NVIDIA_API_KEY", "").strip()
         cfg = {"apiKey": "", "model": DEFAULT_MODEL}
         config_path = CFG_FILE if CFG_FILE.exists() else LEGACY_CFG_FILE
@@ -277,6 +276,15 @@ class EchoBridge(QObject):
                 pass
         if env_api_key:
             cfg["apiKey"] = env_api_key
+        return cfg
+
+    @Slot(result=str)
+    def getInitInfo(self) -> str:
+        self.window.mark_bridge_ready()
+        is_new_pc = not LOG_FILE.exists() and not LEGACY_LOG_FILE.exists()
+        if is_new_pc:
+            append_log("Echo ilk kurulum: Yeni PC algılandı.")
+        cfg = self._load_saved_config()
         return json.dumps({
             "isNewPc": is_new_pc,
             "apiKey": cfg["apiKey"],
@@ -324,11 +332,15 @@ class EchoBridge(QObject):
         self.history = self.history[-8:]
         append_log(f"Kullanıcı: {text}")
 
-        worker = NimWorker(api_key.strip(), model.strip(), list(self.history), include_screen)
+        saved_cfg = self._load_saved_config()
+        resolved_key = api_key.strip() or saved_cfg["apiKey"]
+        resolved_model = model.strip() or saved_cfg["model"]
+        worker = NimWorker(resolved_key, resolved_model, list(self.history), include_screen)
         worker.finished_reply.connect(self._on_nim_done)
         self._track(worker)
         worker.start()
 
+    @Slot(str)
     def _on_nim_done(self, payload_str: str):
         self._nim_busy = False
         try:

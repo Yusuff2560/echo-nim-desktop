@@ -123,6 +123,17 @@
     .msg { font-size: 12px; line-height: 1.42; padding: 7px 10px; border-radius: 12px; user-select: text; }
     .msg-echo { background: rgba(30, 41, 59, 0.85); color: #e2e8f0; align-self: flex-start; }
     .msg-user { background: rgba(14, 165, 233, 0.30); color: #f0f9ff; align-self: flex-end; }
+    .msg-thinking {
+      background: rgba(88, 28, 135, 0.45);
+      border: 1px solid rgba(192, 132, 252, 0.35);
+      color: #e9d5ff;
+      align-self: flex-start;
+      animation: thinkPulse 1.2s ease-in-out infinite;
+    }
+    @keyframes thinkPulse {
+      0%, 100% { opacity: 0.55; }
+      50% { opacity: 1; }
+    }
 
     .row-flex { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
     .tag { font-size: 10px; padding: 2px 7px; border-radius: 999px; background: rgba(56, 189, 248, 0.16); color: #7dd3fc; }
@@ -378,6 +389,7 @@
       let timers = [], pendingCmd = "";
       let bridge = null;
       let startupStarted = false;
+      let thinkingMsgEl = null;
 
       const edgePulse = document.getElementById("edgePulse");
       const sideFlare = document.getElementById("sideFlare");
@@ -401,6 +413,24 @@
         d.textContent = txt;
         chatMsgs.appendChild(d);
         chatMsgs.scrollTop = chatMsgs.scrollHeight;
+        return d;
+      }
+
+      function clearThinking() {
+        if (thinkingMsgEl && thinkingMsgEl.parentNode) {
+          thinkingMsgEl.parentNode.removeChild(thinkingMsgEl);
+        }
+        thinkingMsgEl = null;
+      }
+
+      function showThinking() {
+        clearThinking();
+        const d = document.createElement("div");
+        d.className = "msg msg-thinking";
+        d.textContent = "Düşünüyor...";
+        chatMsgs.appendChild(d);
+        chatMsgs.scrollTop = chatMsgs.scrollHeight;
+        thinkingMsgEl = d;
       }
 
       function setState(name) {
@@ -535,6 +565,7 @@
         addMsg("user", txt);
         setState("thinking");
         if (bridge) {
+          showThinking();
           bridge.askNim(txt, apiKeyInput.value, modelInput.value, chkScreen.checked);
         } else {
           setTimeout(() => {
@@ -641,9 +672,11 @@
               if (message === "NIM ayarları kaydedildi.") cfgBox.classList.remove("open");
             });
             bridge.aiResponse.connect((raw) => {
+              clearThinking();
               try {
                 const obj = JSON.parse(raw);
                 if (obj.reply) addMsg("echo", obj.reply);
+                else if (!obj.cmd) addMsg("echo", "Yanıt boş döndü.");
                 if (obj.shape && SHAPES[obj.shape]) setShape(obj.shape);
                 if (obj.cmd) {
                   pendingCmd = obj.cmd;
@@ -654,6 +687,7 @@
                   setState(STATE_CFG[obj.state] ? obj.state : "idle");
                 }
               } catch {
+                addMsg("echo", "Yanıt çözümlenemedi.");
                 setState("idle");
               }
             });
